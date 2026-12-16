@@ -1,0 +1,39 @@
+# Secrets & Local Runtime Configs
+.env
+*.env
+!.env.example
+Caddyfile
+!Caddyfile.example
+docker/searxng/settings.yml
+!docker/searxng/settings.yml.example
+
+# Certificates, Private Keys & Databases
+*.crt
+*.key
+*.pem
+*.db
+*.sqlite
+*.sqlite3
+caddy/data/
+caddy/config/
+data/
+vector_db/
+workspace/
+
+# Large Model Weights, Caches & Virtual Environments
+*.gguf
+*.safetensors
+*.onnx
+*.onnx.json
+*.bin
+*.pt
+*.pth
+.venv/
+__pycache__/
+*.pyc
+speaches-cache/
+docling-cache/
+ollama/models/
+comfyui/models/
+*.log
+*.err.log

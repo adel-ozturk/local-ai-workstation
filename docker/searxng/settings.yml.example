@@ -1,0 +1,26 @@
+# Copy this file to settings.yml and replace secret_key with 64 random hex chars.
+use_default_settings: true
+
+server:
+  secret_key: "REPLACE_WITH_64_HEX_CHARS"
+  limiter: false
+  image_proxy: true
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  formats:
+    - html
+    - json
+
+engines:
+  - name: duckduckgo
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: github
+    disabled: false
+  - name: stackoverflow
+    disabled: false

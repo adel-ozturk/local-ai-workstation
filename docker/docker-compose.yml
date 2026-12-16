@@ -1,0 +1,276 @@
+services:
+  open-webui:
+    # Gepinnt auf Open WebUI v0.14.0
+    image: ghcr.io/open-webui/open-webui@sha256:e395a16445712837b23b3ac3a23b9c02040a06b0db9fb6a5b95e68893ee5ee6c
+    container_name: open-webui
+    restart: unless-stopped
+    mem_limit: 2816m
+    pids_limit: 512
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - speaches
+      - tts-router
+      - searxng
+      - docling
+      - jupyter
+      - mcp-tools
+    # Nur intern ueber Caddy (HTTPS/HTTP3) erreichbar - kein Klartext-HTTP im LAN
+    expose:
+      - "8080"
+    networks:
+      - edge_net
+      - services_net
+      - mcp_net
+      - jupyter_sandbox
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      # CPU-Thread-Pinning auf die 6 Performance-Cores des i5-14400F fuer bge-reranker-v2-m3
+      - OMP_NUM_THREADS=6
+      - MKL_NUM_THREADS=6
+      # Persistent Config fuer v0.14 videos.connections + UI-Erweiterbarkeit (deterministisch synchronisiert via sync_webui_config.py)
+      - ENABLE_PERSISTENT_CONFIG=True
+      # Auth & Session Security
+      - WEBUI_AUTH=True
+      - ENABLE_SIGNUP=False
+      - DEFAULT_USER_ROLE=pending
+      - SHOW_ADMIN_DETAILS=False
+      - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
+      - WEBUI_SESSION_COOKIE_SECURE=True
+      - WEBUI_SESSION_COOKIE_SAME_SITE=lax
+      - CORS_ALLOW_ORIGIN=https://localhost:3000;https://127.0.0.1:3000;https://192.168.1.100:3000;https://ai-workstation.local:3000
+      # Datenschutz & lokale Offline-Caches (Websuche laeuft exklusiv ueber lokales SearXNG)
+      - ENABLE_OPENAI_API=False
+      - ENABLE_COMMUNITY_SHARING=False
+      - ENABLE_VERSION_UPDATE_CHECK=False
+      - HF_HUB_OFFLINE=1
+      - TRANSFORMERS_OFFLINE=1
+      - ANONYMIZED_TELEMETRY=False
+      - DO_NOT_TRACK=1
+      # Ollama Anbindung & Background-Task-Entschlackung (verhindert serielle Queue-Blockaden bei NUM_PARALLEL=1)
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - ENABLE_FOLLOW_UP_GENERATION=False
+      - ENABLE_TITLE_GENERATION=False
+      - ENABLE_TAGS_GENERATION=False
+      - ENABLE_RETRIEVAL_QUERY_GENERATION=True
+      # Hybrid-RAG + Docling Markdown-Struktur + YouTube DE/EN
+      - CONTENT_EXTRACTION_ENGINE=docling
+      - DOCLING_SERVER_URL=http://docling:5001
+      - RAG_EMBEDDING_ENGINE=ollama
+      - RAG_EMBEDDING_MODEL=bge-m3:latest
+      - RAG_EMBEDDING_BATCH_SIZE=16
+      - ENABLE_RAG_HYBRID_SEARCH=True
+      - ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS=True
+      - RAG_RERANKING_MODEL=BAAI/bge-reranker-v2-m3
+      - TEXT_SPLITTER=character
+      - ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER=True
+      - CHUNK_SIZE=1200
+      - CHUNK_OVERLAP=180
+      - RAG_TOP_K=20
+      - RAG_TOP_K_RERANKER=5
+      - RAG_RELEVANCE_THRESHOLD=0.18
+      - YOUTUBE_LOADER_LANGUAGE=de,en,tr
+      # Private lokale Websuche (SearXNG)
+      - ENABLE_WEB_SEARCH=True
+      - WEB_SEARCH_ENGINE=searxng
+      - SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>&format=json
+      - WEB_SEARCH_RESULT_COUNT=5
+      # Lokale Sprache: STT (Faster-Whisper DE+EN+TR) + TTS (weiblich DE Lila High / EN Kokoro af_heart / TR Antalia Medium, 0 MiB VRAM)
+      - AUDIO_STT_ENGINE=openai
+      - AUDIO_STT_OPENAI_API_BASE_URL=http://speaches:8000/v1
+      - AUDIO_STT_OPENAI_API_KEY=local-key
+      - AUDIO_STT_MODEL=Systran/faster-whisper-small
+      - AUDIO_TTS_ENGINE=openai
+      - AUDIO_TTS_OPENAI_API_BASE_URL=http://tts-router:8001/v1
+      - AUDIO_TTS_OPENAI_API_KEY=local-key
+      - AUDIO_TTS_MODEL=auto-de-en-tr
+      - AUDIO_TTS_VOICE=auto
+      - AUDIO_TTS_SPLIT_ON=punctuation
+      # Echtes Jupyter-Code-Backend (Code Execution & Code Interpreter auf D:\AI\workspace - Admin-only & Air-Gapped!)
+      - ENABLE_CODE_EXECUTION=True
+      - CODE_EXECUTION_ENGINE=jupyter
+      - CODE_EXECUTION_JUPYTER_URL=http://jupyter:8888
+      - CODE_EXECUTION_JUPYTER_AUTH=token
+      - CODE_EXECUTION_JUPYTER_AUTH_TOKEN=${JUPYTER_TOKEN}
+      - CODE_EXECUTION_JUPYTER_TIMEOUT=120
+      - ENABLE_CODE_INTERPRETER=True
+      - CODE_INTERPRETER_ENGINE=jupyter
+      # MCP-Tool-Server aktivieren (Admin-only Zugriff in sync_webui_config.py)
+      - ENABLE_TOOL_SERVERS=True
+      # Lokale Bild- & Videogenerierung (ComfyUI + automatischer Ollama-VRAM-Guard; kein doppelter LLM-Prompt-Swap vor Render)
+      - ENABLE_IMAGE_GENERATION=True
+      - ENABLE_IMAGE_PROMPT_GENERATION=False
+      - ENABLE_IMAGE_EDIT=True
+      - ENABLE_VIDEO_GENERATION=True
+      - USER_PERMISSIONS_FEATURES_VIDEO_GENERATION=True
+      - VIDEO_GENERATION_TIMEOUT=900
+    volumes:
+      - D:/AI/open-webui/data:/app/backend/data
+      - D:/AI/ComfyUI/workflows:/app/workflows:ro
+      - D:/AI/open-webui/sync_webui_config.py:/app/sync_webui_config.py:ro
+
+  speaches:
+    # Gepinnt auf Speaches CPU (0 MiB VRAM - Faster-Whisper DE/EN/TR + Kokoro EN af_heart)
+    image: ghcr.io/speaches-ai/speaches@sha256:21e3df06d842fb7802ab470dd77c25f0e8c0d22950e8d8c6ae886e851af53ef8
+    container_name: open-webui-speaches
+    restart: unless-stopped
+    mem_limit: 1536m
+    pids_limit: 512
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "8000"
+    networks:
+      - services_net
+    environment:
+      - WHISPER__INFERENCE_DEVICE=cpu
+      - WHISPER__COMPUTE_TYPE=int8
+      - WHISPER__TTL=300
+      - TTS__TTL=300
+      - ENABLE_UI=false
+    volumes:
+      - D:/AI/open-webui/speaches-cache:/home/ubuntu/.cache/huggingface/hub
+
+  tts-router:
+    # DE/EN/TR Multi-Voice Router (weiblich & maennlich frei in Open WebUI waehlbar, 0 MiB VRAM)
+    build:
+      context: ./tts-router
+      dockerfile: Dockerfile
+    image: local/tts-router:2.1
+    container_name: open-webui-tts-router
+    restart: unless-stopped
+    mem_limit: 640m
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - speaches
+    expose:
+      - "8001"
+    networks:
+      - services_net
+    environment:
+      - SPEACHES_BASE_URL=http://speaches:8000
+      - PIPER_MODELS_DIR=/models
+      - MAX_CACHED_PIPER_VOICES=2
+      - TTS_EN_MODEL=speaches-ai/Kokoro-82M-v1.0-ONNX
+    volumes:
+      - D:/AI/open-webui/tts-router/models:/models:ro
+
+  jupyter:
+    # Air-gapped Python/Jupyter-Sandbox (internal: true -> 0 Internet-Exfiltration, 0 Host/Container-Pivot!)
+    build:
+      context: ./jupyter
+      dockerfile: Dockerfile
+    image: local/jupyter-sandbox:1.0
+    container_name: open-webui-jupyter
+    restart: unless-stopped
+    mem_limit: 1024m
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "8888"
+    networks:
+      - jupyter_sandbox
+    environment:
+      - JUPYTER_TOKEN=${JUPYTER_TOKEN}
+    volumes:
+      - D:/AI/workspace:/workspace:rw
+
+  mcp-tools:
+    # Nativer Streamable-HTTP MCP-Tool-Server (isoliertes mcp_net + DNS/IP-SSRF-Schutz, Admin-only)
+    build:
+      context: ./mcp-tools
+      dockerfile: Dockerfile
+    image: local/mcp-tools:1.1
+    container_name: open-webui-mcp-tools
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "8002"
+    networks:
+      - mcp_net
+    environment:
+      - MCP_WORKSPACE=/workspace
+    volumes:
+      - D:/AI/workspace:/workspace:rw
+
+  searxng:
+    # Gepinnt auf SearXNG (lokale, trackingfreie Metasuche im internen Netz)
+    image: searxng/searxng@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
+    container_name: open-webui-searxng
+    restart: unless-stopped
+    mem_limit: 384m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "8080"
+    networks:
+      - services_net
+    volumes:
+      - D:/AI/open-webui/searxng:/etc/searxng:rw
+
+  docling:
+    # Gepinnt auf Docling Serve CPU (strukturierte PDF-Tabellen- & Markdown-Extraktion fuer RAG)
+    image: quay.io/docling-project/docling-serve-cpu@sha256:4613d3fbdf00c17d09fc875048df1f9ac3a103a5bcda3ad55463523c60f6f648
+    container_name: open-webui-docling
+    restart: unless-stopped
+    mem_limit: 2048m
+    pids_limit: 512
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "5001"
+    networks:
+      - services_net
+    environment:
+      - OMP_NUM_THREADS=4
+      - DOCLING_SERVE_ENABLE_UI=false
+      - DOCLING_SERVE_MAX_SYNC_WAIT=180
+    volumes:
+      - D:/AI/open-webui/docling-cache:/root/.cache
+
+  caddy:
+    # Gepinnt auf Caddy 2-alpine per SHA256-Digest (HTTPS + echtes HTTP/3 QUIC)
+    image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    container_name: open-webui-caddy
+    restart: unless-stopped
+    mem_limit: 192m
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - open-webui
+    networks:
+      - edge_net
+    ports:
+      # Verschluesseltes HTTPS + HTTP/3 QUIC lokal & im privaten Heimnetz (Firewall blockiert Public/Domain/VPN)
+      - "0.0.0.0:3000:3000/tcp"
+      - "0.0.0.0:3000:3000/udp"
+    volumes:
+      - D:/AI/open-webui/Caddyfile:/etc/caddy/Caddyfile:ro
+      - D:/AI/open-webui/caddy/data:/data
+      - D:/AI/open-webui/caddy/config:/config
+
+networks:
+  edge_net:
+    driver: bridge
+  services_net:
+    driver: bridge
+  mcp_net:
+    driver: bridge
+  jupyter_sandbox:
+    driver: bridge
+    internal: true
