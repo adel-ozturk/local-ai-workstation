@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
 
-Write-Host "=== KI-Setup Windows-Firewall Haertung (v3.3 - Port 3000 Home-LAN-only, Ollama 11434 & ComfyUI 8188 WSL2-only reboot-fest, uv-Python gehaertet) ===" -ForegroundColor Cyan
+Write-Host "=== Local AI Workstation Windows Firewall Hardening (Port 3000 LAN-only, Ollama 11434 & ComfyUI 8188 WSL2-only) ===" -ForegroundColor Cyan
 
 # 1. Uebermaessig offene Query-User-Regeln (Private + Public, Any) fuer Ollama, Docker UND uv-Python deaktivieren!
 $wideOpenApps = @('ollama.exe', 'Docker Desktop Backend', 'python.exe')
@@ -126,4 +126,4 @@ foreach ($proto in @('TCP', 'UDP')) {
         -RemoteAddress @('0.0.0.0-126.255.255.255', '128.0.0.0-192.168.177.255', '192.168.179.0-255.255.255.255') | Out-Null
 }
 
-Write-Host "[OK] Firewall-Haertung v3.3 erfolgreich angewendet (uv-Python geschlossen, WSL2 reboot-fest, LAN/WLAN/Tailscale auf 11434 & 8188 blockiert)!" -ForegroundColor Green
+Write-Host "[OK] Firewall rules applied (uv-Python closed, WSL2 reboot-safe, LAN/Wi-Fi/VPN blocked on 11434 & 8188)." -ForegroundColor Green
