@@ -153,6 +153,3 @@ Full rebuild instructions, pinned commits, and verification commands are in [ARC
 3. Set the `OLLAMA_*` user environment variables listed in [ARCHITECTURE.md](ARCHITECTURE.md), pull the base models, and build the custom Modelfiles.
 4. Run `scripts/Start-AI-Stack.ps1` to bring everything up, and `scripts/Stop-AI-Stack.ps1` when you want full GPU and RAM back.
 
-## Upstream projects
-
-My own scripts, Dockerfiles, custom services (`tts-router`, `mcp-tools`, `ollama_vram_guard`), and docs are under the [MIT License](LICENSE). Model weights and third-party software are not bundled and stay under their upstream licenses: Open WebUI, Ollama, `llama.cpp`, ComfyUI, ComfyUI-GGUF, Caddy 2, Docling Serve, SearXNG, Speaches, Piper TTS, Jupyter Server, and SageAttention. The PDF sheet uses STIX Two Text, Barlow, and Fira Code (SIL OFL 1.1).
