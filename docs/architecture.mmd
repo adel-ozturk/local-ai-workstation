@@ -28,9 +28,9 @@ flowchart TB
     end
 
     subgraph HOST["Windows 11 Host (Native CUDA 13.3 + ~24 GB Free DDR5 · WSL2-Only Firewall)"]
-        OLLAMA["Ollama 0.40.22 (0.0.0.0:11434 · WSL2-Only)\nFLASH_ATTN=1 · KV=q8_0 · OVERHEAD=256M · MAX_LOADED=2\ngemma4:12b · gemma4-voice:e4b · qwen3.5:9b-64k · qwen3:14b-8k · gemma4:26b · bge-m3"]
+        OLLAMA["Ollama 0.40.23 (0.0.0.0:11434 · WSL2-Only)\nFLASH_ATTN=1 · KV=q8_0 · OVERHEAD=256M · MAX_LOADED=2\ngemma4:12b · gemma4-voice:e4b · qwen3.5:9b-64k · qwen3:14b-8k · gemma4:26b · bge-m3"]
         LLAMA["llama-server b13638 (0.0.0.0:8085 · WSL2-Only · 0 MiB Idle)\nRouter Mode · qwen4-35b-a3b (UD-IQ4_XS + MTP + NVMe Engram)"]
-        COMFY["ComfyUI v0.49.0 (0.0.0.0:8188 · SageAttention · --reserve-vram 0.4)\nZ-Image-Turbo · Chroma1-HD · NewBie-Image · Qwen-Image-Edit · Wan 2.2\nollama_vram_guard + ModelUsePyTorchAttention"]
+        COMFY["ComfyUI v0.49.0 (0.0.0.0:8188 · SageAttention · --reserve-vram 0.4)\nZ-Image-Turbo · Chroma1-HD · Qwen-Image-Edit · Wan 2.2 14B MoE + MMAudio\\nollama_vram_guard + FreeLatentVRAM + ModelUsePyTorchAttention"]
     end
 
     subgraph GPU["NVIDIA GeForce RTX 4070 SUPER (12,282 MiB GDDR6X · 504.2 GB/s) — Time-Multiplexed"]

@@ -250,6 +250,33 @@ class UnloadOllamaVRAM:
         return (text,)
 
 
+class FreeLatentVRAM:
+    """Place between dual-expert samplers (e.g. Wan 2.2 14B High-Noise -> Low-Noise) to release the first expert before loading the second."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "samples": ("LATENT",),
+                "unload_models": ("BOOLEAN", {"default": True}),
+            }
+        }
+
+    RETURN_TYPES = ("LATENT",)
+    RETURN_NAMES = ("samples",)
+    FUNCTION = "cleanup"
+    CATEGORY = "VRAM Guard"
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float("nan")
+
+    def cleanup(self, samples, unload_models=True):
+        if unload_models:
+            free_comfy_vram(reason="stage_switch")
+        return (samples,)
+
+
 class ModelUsePyTorchAttention:
     """Forces PyTorch SDPA on a specific model (prevents SageAttention NaNs on Qwen-Image-Edit while keeping global --use-sage-attention active for other models)."""
 
@@ -283,12 +310,14 @@ class ModelUsePyTorchAttention:
 
 NODE_CLASS_MAPPINGS = {
     "FreeComfyVRAM": FreeComfyVRAM,
+    "FreeLatentVRAM": FreeLatentVRAM,
     "UnloadOllamaVRAM": UnloadOllamaVRAM,
     "ModelUsePyTorchAttention": ModelUsePyTorchAttention,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "FreeComfyVRAM": "Free ComfyUI VRAM (After Decode)",
+    "FreeLatentVRAM": "Free ComfyUI VRAM (Between Stages)",
     "UnloadOllamaVRAM": "Unload Ollama VRAM (Pre-Render)",
     "ModelUsePyTorchAttention": "Use PyTorch Attention (SageAttention NaN-Fix)",
 }

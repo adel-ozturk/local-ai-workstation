@@ -111,7 +111,7 @@ docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
 $vram = nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv,noheader
 Write-Host "GPU VRAM (Belegt / Frei / Gesamt): $vram" -ForegroundColor Cyan
 Write-Host "Web-UI (PC):    https://localhost:3000" -ForegroundColor Green
-Write-Host "Web-UI (LAN):   https://ai-workstation.local:3000" -ForegroundColor Green
+Write-Host "Web-UI (Handy): https://192.168.1.100:3000" -ForegroundColor Green
 Write-Host ""
 
 if (-not $NoBrowser) {

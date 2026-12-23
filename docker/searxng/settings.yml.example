@@ -1,26 +1,45 @@
-# Copy this file to settings.yml and replace secret_key with 64 random hex chars.
+# Copy to settings.yml and generate a random 64-character hex secret_key locally.
 use_default_settings: true
 
-server:
-  secret_key: "REPLACE_WITH_64_HEX_CHARS"
-  limiter: false
-  image_proxy: true
+general:
+  debug: false
+  instance_name: "Local SearXNG"
+  enable_metrics: false
 
 search:
   safe_search: 0
   autocomplete: ""
+  default_lang: "auto"
   formats:
     - html
     - json
 
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  secret_key: "REPLACE_WITH_64_HEX_CHARS"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+
+ui:
+  static_use_hash: true
+
 engines:
   - name: duckduckgo
     disabled: false
-  - name: brave
-    disabled: false
   - name: wikipedia
+    disabled: false
+  - name: startpage
+    disabled: false
+  - name: brave
     disabled: false
   - name: github
     disabled: false
   - name: stackoverflow
     disabled: false
+  - name: google
+    disabled: true
+  - name: bing
+    disabled: true

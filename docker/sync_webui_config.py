@@ -1,10 +1,9 @@
 """Idempotent configuration sync for Open WebUI v0.14.0 SQLite config store.
 
-Keeps the four dedicated ComfyUI image connections (Z-Image-Turbo default, Chroma1-HD,
-NewBie-Image Exp0.1, Qwen-Image-Edit), Video (Wan 2.2 TI2V-5B), local llama-server
-router mode (Qwen4-35B-A3B on :8085), BM25 tool search, admin-only MCP and Jupyter
-sandbox settings, fast DE/EN/TR voice (Faster-Whisper base + local Piper ONNX),
-SearXNG, and Docling Markdown-RAG aligned while preserving user accounts and chats.
+Ensures Image (Z-Image-Turbo + Chroma1-HD + Qwen-Image-Edit), Video (Wan 2.2 T2V-A14B MoE + MMAudio 44k v2),
+MCP Tool Server (local-mcp-tools, Admin-only RBAC), Air-Gapped Jupyter Code Execution (Admin-only RBAC),
+Voice (DE+EN female), SearXNG, Docling Markdown-RAG, and YouTube (de,en) stay synchronized
+while preserving user accounts, chats, and any extra UI-added MCP servers.
 """
 import asyncio
 import json
@@ -32,10 +31,10 @@ def _load_wf(filename: str) -> str:
 async def sync():
     jupyter_token = os.environ.get("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "")
 
-    # 1. Dedicated image connections (strict capability separation avoids generator/edit UNet collisions)
+    # 1. Dedicated Image Connections (strict capability separation prevents generator/edit UNet collisions)
     zimage_conn = normalize_image_connection({
         "id": "comfyui-zimage",
-        "name": "ComfyUI Z-Image-Turbo (Fast, 8 Steps)",
+        "name": "ComfyUI Z-Image-Turbo (Schnell, 8 Steps)",
         "type": "comfyui",
         "url": "http://host.docker.internal:8188",
         "key": "",
@@ -61,7 +60,7 @@ async def sync():
 
     chroma_conn = normalize_image_connection({
         "id": "comfyui-chroma",
-        "name": "ComfyUI Chroma1-HD (Detail, 20 Steps)",
+        "name": "ComfyUI Chroma1-HD (Detail & Uncensored, 20 Steps)",
         "type": "comfyui",
         "url": "http://host.docker.internal:8188",
         "key": "",
@@ -86,36 +85,9 @@ async def sync():
         },
     })
 
-    newbie_conn = normalize_image_connection({
-        "id": "comfyui-newbie",
-        "name": "ComfyUI NewBie-Image Exp0.1 (Illustration, 20 Steps)",
-        "type": "comfyui",
-        "url": "http://host.docker.internal:8188",
-        "key": "",
-        "config": {
-            "enable": True,
-            "auth_type": "none",
-            "capabilities": {"image_generation": True, "image_edit": False},
-            "model_ids": ["NewBie-Image-Exp0.1-bf16.safetensors"],
-            "access_grants": PUBLIC_ACCESS_GRANTS,
-            "size": "1024x1024",
-            "steps": 20,
-            "workflow": _load_wf("openwebui_newbie_image_api.json"),
-            "nodes": [
-                {"type": "prompt", "key": "text", "node_ids": ["4"]},
-                {"type": "negative_prompt", "key": "text", "node_ids": ["5"]},
-                {"type": "width", "key": "width", "node_ids": ["6"]},
-                {"type": "height", "key": "height", "node_ids": ["6"]},
-                {"type": "n", "key": "batch_size", "node_ids": ["6"]},
-                {"type": "steps", "key": "steps", "node_ids": ["7"]},
-                {"type": "seed", "key": "seed", "node_ids": ["7"]},
-            ],
-        },
-    })
-
     qwen_edit_conn = normalize_image_connection({
         "id": "comfyui-qwen-edit",
-        "name": "ComfyUI Qwen-Image-Edit (4-Step Edit)",
+        "name": "ComfyUI Qwen-Image-Edit (4-Step Bildbearbeitung)",
         "type": "comfyui",
         "url": "http://host.docker.internal:8188",
         "key": "",
@@ -135,33 +107,38 @@ async def sync():
         },
     })
 
-    # 2. ComfyUI Video Connection (Wan 2.2 TI2V-5B Q6_K, 832x480 @ 24fps, 16 steps)
-    video_conn = normalize_video_connection({
-        "id": "comfyui-video",
-        "name": "ComfyUI Video (Wan 2.2 TI2V-5B)",
+    # 2. ComfyUI Video Connection (Wan 2.2 T2V-A14B MoE Q4_K_M + LightX2V 6-Step + MMAudio 44k v2)
+    video_14b_conn = normalize_video_connection({
+        "id": "comfyui-video-14b",
+        "name": "ComfyUI Wan 2.2 14B MoE + Audio (Beste Qualitaet, 960x544, 5s)",
         "type": "comfyui",
         "url": "http://host.docker.internal:8188",
         "key": "",
         "config": {
             "enable": True,
             "auth_type": "none",
-            "model_ids": ["Wan2.2-TI2V-5B-Q6_K.gguf"],
+            "model_ids": ["Wan2.2-T2V-A14B-Q4_K_M"],
             "access_grants": PUBLIC_ACCESS_GRANTS,
-            "size": "832x480",
-            "seconds": 2,
-            "fps": 24.0,
-            "workflow": _load_wf("openwebui_wan22_video_api.json"),
+            "size": "960x544",
+            "seconds": 5,
+            "fps": 16.0,
+            "workflow": _load_wf("openwebui_wan22_14b_video_api.json"),
             "nodes": [
-                {"type": "prompt", "key": "text", "node_ids": ["4"]},
-                {"type": "negative_prompt", "key": "text", "node_ids": ["5"]},
-                {"type": "model", "key": "unet_name", "node_ids": ["1"]},
-                {"type": "seed", "key": "seed", "node_ids": ["8"]},
-                {"type": "fps", "key": "fps", "node_ids": ["11"]},
+                {"type": "prompt", "key": "text", "node_ids": ["8"]},
+                {"type": "prompt", "key": "prompt", "node_ids": ["22"]},
+                {"type": "negative_prompt", "key": "text", "node_ids": ["9"]},
+                {"type": "width", "key": "width", "node_ids": ["10"]},
+                {"type": "height", "key": "height", "node_ids": ["10"]},
+                {"type": "length", "key": "length", "node_ids": ["10"]},
+                {"type": "seed", "key": "noise_seed", "node_ids": ["11"]},
+                {"type": "seed", "key": "seed", "node_ids": ["22"]},
+                {"type": "fps", "key": "fps", "node_ids": ["18"]},
+                {"type": "fps", "key": "video_fps", "node_ids": ["22"]},
             ],
         },
     })
 
-    # 3. Native MCP Streamable-HTTP Tool Server (admin-only RBAC: access_grants=[] protects /workspace)
+    # 3. Native MCP Streamable-HTTP Tool Server (Admin-only RBAC: access_grants=[] protects D:\AI\workspace!)
     existing_tools = await Config.get("tool_server.connections", []) or []
     other_tools = [
         t for t in existing_tools
@@ -182,13 +159,13 @@ async def sync():
         },
         "info": {
             "id": "local-mcp-tools",
-            "name": "Local MCP Tools (Workspace, Web, Time, Math)",
-            "description": "Hardened local MCP server for /workspace (admin-only), datetime, web text, and math",
+            "name": "Local MCP Tools (Workspace, Web, Zeit, Mathe)",
+            "description": "Gehaerter lokaler MCP-Server fuer D:\\AI\\workspace (Admin-only), Datum/Zeit, Web-Text und Mathe",
         },
     }
 
-    # 4. Least-privilege user permissions: regular users get chat/web/image/video,
-    #    while Jupyter code execution on /workspace stays admin-only
+    # 4. Least-Privilege User Permissions: regular 'user' accounts get Chat/Web/Image/Video,
+    #    while arbitrary Python Code-Interpreter access to D:\AI\workspace stays Admin-only!
     perms = await Config.get("user.permissions") or {}
     features = dict(perms.get("features") or {})
     features["video_generation"] = True
@@ -197,7 +174,7 @@ async def sync():
     features["code_interpreter"] = False
     perms["features"] = features
 
-    # Preserve admin-chosen default TTS voice across restarts
+    # Preserve admin-chosen default TTS voice in UI across restarts
     existing_tts_voice = await Config.get("audio.tts.voice")
     tts_voice = existing_tts_voice if existing_tts_voice else "auto"
 
@@ -207,7 +184,7 @@ async def sync():
         "ui.default_user_role": "pending",
         "ui.enable_community_sharing": False,
         "auth.admin.show": False,
-        # Local llama-server router mode (port 8085, WSL2-only, 0 MiB idle VRAM, no cloud traffic)
+        # Local llama-server Router Mode (Port 8085, WSL2-only, 0 MiB Idle-VRAM, zero cloud traffic)
         "openai.enable": True,
         "openai.api_base_urls": ["http://host.docker.internal:8085/v1"],
         "openai.api_keys": ["local-llama-key"],
@@ -221,7 +198,7 @@ async def sync():
                 "auth_type": "bearer",
             }
         },
-        # Ollama & background task tuning (no serial queue stalls on NUM_PARALLEL=1)
+        # Ollama & Background Task Tuning (no serial Thinking blockades on NUM_PARALLEL=1, multi-turn RAG rewrite enabled)
         "ollama.enable": True,
         "ollama.base_urls": ["http://host.docker.internal:11434"],
         "system_model.default": "",
@@ -231,7 +208,7 @@ async def sync():
         "system_model.query.retrieval.enable": True,
         "system_model.query.search.enable": True,
         "system_model.voice.prompt.enable": False,
-        # Hybrid RAG + Docling Markdown structure + reranker + YouTube DE/EN/TR
+        # Hybrid-RAG + Docling Markdown Structure + Broadened Reranker Funnel + YouTube DE/EN
         "rag.content_extraction_engine": "docling",
         "rag.docling_server_url": "http://docling:5001",
         "rag.embedding_engine": "ollama",
@@ -248,12 +225,12 @@ async def sync():
         "rag.top_k_reranker": 5,
         "rag.relevance_threshold": 0.18,
         "rag.youtube_loader_language": ["de", "en", "tr"],
-        # Private local web search (SearXNG)
+        # Private Local Web Search (SearXNG)
         "web.search.enable": True,
         "web.search.engine": "searxng",
         "web.search.searxng_query_url": "http://searxng:8080/search?q=<query>&format=json",
         "web.search.result_count": 5,
-        # Voice (DE/EN/TR CPU pipeline, 0 MiB VRAM)
+        # Voice (DE+EN+TR Multi-Voice CPU, 0 MiB VRAM - weiblich & maennlich in UI waehlbar)
         "audio.stt.engine": "openai",
         "audio.stt.openai.api_base_url": "http://speaches:8000/v1",
         "audio.stt.openai.api_key": "local-key",
@@ -264,7 +241,7 @@ async def sync():
         "audio.tts.model": "auto-de-en-tr",
         "audio.tts.voice": tts_voice,
         "audio.tts.split_on": "punctuation",
-        # Air-gapped Jupyter code execution & interpreter (admin-only via user.permissions)
+        # Real Air-Gapped Jupyter Code Execution & Code Interpreter (Admin-only via user.permissions)
         "code_execution.enable": True,
         "code_execution.engine": "jupyter",
         "code_execution.jupyter.url": "http://jupyter:8888",
@@ -277,30 +254,31 @@ async def sync():
         "code_interpreter.jupyter.auth": "token",
         "code_interpreter.jupyter.auth_token": jupyter_token,
         "code_interpreter.jupyter.timeout": 120,
-        # MCP tool server (admin-only via access_grants=[])
+        # MCP Tool Server (Admin-only via access_grants=[])
         "tool_server.connections": [local_mcp] + other_tools,
-        # BM25 tool search: keeps unused built-in tool schemas out of every prompt
+        # Tool Search (BM25): avoids injecting ~4k+ unused builtin tool schema tokens on every turn while keeping core tools instant
         "chat.tool_search.enable": True,
         "chat.tool_search.engine": "bm25",
         "chat.tool_search.defer_builtin_tools": True,
         "chat.tool_search.always_loaded": [
             "generate_image",
+            "generate_video",
             "search_web",
             "fetch_url",
             "calculate_math",
             "get_current_datetime",
         ],
-        # Image generation & editing (ComfyUI; prompt.enable=False avoids an extra Ollama swap before render)
+        # Image Generation & Editing (ComfyUI; prompt.enable=False avoids redundant Ollama load/unload swap before render)
         "image_generation.enable": True,
         "image_generation.prompt.enable": False,
         "images.edit.enable": True,
-        "images.connections": [zimage_conn, chroma_conn, newbie_conn, qwen_edit_conn],
+        "images.connections": [zimage_conn, chroma_conn, qwen_edit_conn],
         "image_generation.default_model": "comfyui-zimage:z_image_turbo_bf16.safetensors",
         "images.edit.default_model": "comfyui-qwen-edit:Qwen_Image_Edit-Q4_K_M.gguf",
-        # Video generation (ComfyUI Wan 2.2 TI2V-5B)
+        # Video Generation (ComfyUI Wan 2.2 T2V-A14B MoE 960x544 5s + MMAudio 44k v2)
         "video_generation.enable": True,
-        "videos.connections": [video_conn],
-        "video_generation.default_model": "comfyui-video:Wan2.2-TI2V-5B-Q6_K.gguf",
+        "videos.connections": [video_14b_conn],
+        "video_generation.default_model": "comfyui-video-14b:Wan2.2-T2V-A14B-Q4_K_M",
         "user.permissions": perms,
     }
 
@@ -308,7 +286,7 @@ async def sync():
     _sync_model_preset(
         model_id="gemma4-voice:e4b",
         param_updates={"think": False, "num_predict": 180, "keep_alive": "30m"},
-        default_description="Fast live-voice model (DE/EN/TR, thinking off, no tool schemas)",
+        default_description="Ultraschnelles Live-Voice-Modell (DE/EN/TR, Thinking AUS, ohne Tool-Overhead)",
         grant_public=True,
         meta_updates={
             "capabilities": {
@@ -325,7 +303,7 @@ async def sync():
     _sync_model_preset(
         model_id="qwen4-35b-a3b",
         param_updates={"temperature": 0.6, "top_p": 0.95, "top_k": 20},
-        default_description="Qwen4-35B-A3B UD-IQ4_XS (llama-server router mode, MTP + NVMe Engram, hybrid MoE)",
+        default_description="Qwen4-35B-A3B UD-IQ4_XS (llama-server Router Mode, MTP + NVMe-Engram, Max-Speed Hybrid MoE)",
         grant_public=True,
         meta_updates={
             "capabilities": {
@@ -341,8 +319,8 @@ async def sync():
     )
     _sync_vram_arbitrator_filter()
     print(
-        f"[OK] Synced {len(updates)} Open WebUI config keys + "
-        "4 ComfyUI image connections + gemma4-voice:e4b + qwen4-35b-a3b (llama-server :8085) + vram_arbitrator filter"
+        f"[OK] Synced {len(updates)} hardened Open WebUI config keys + "
+        "3 dedicated ComfyUI image connections + Wan 2.2 14B MoE + MMAudio + gemma4-voice:e4b + qwen4-35b-a3b (llama-server :8085) + global vram_arbitrator filter"
     )
 
 

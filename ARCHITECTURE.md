@@ -1,4 +1,4 @@
-# Technical Architecture & Rebuild Guide (`v1.1`)
+# Technical Architecture & Rebuild Guide (`v1.2`)
 
 Reference notes for rebuilding and verifying this local AI workstation on Windows 11, WSL2, and native CUDA 13.3. Secrets and personal host details are replaced with placeholders.
 
@@ -59,7 +59,7 @@ How the layers work:
 
 ## 4. Native host services (Ollama, `llama-server`, ComfyUI)
 
-### Ollama (`0.40.22`) environment variables
+### Ollama (`0.40.23`) environment variables
 ```powershell
 $vars = @{
   OLLAMA_MODELS            = "D:\AI\ollama\models"
@@ -110,23 +110,22 @@ Turn on *Expose Ollama to the network* in the Ollama tray settings (`0.0.0.0:114
 | Image (`Z-Image-Turbo`) | `text_encoders\qwen_3_4b.safetensors` | `7.49 GB` | Qwen3 4B encoder (`type: lumina2`) |
 | Image (`Chroma1-HD`) | `unet\Chroma1-HD-Q4_K_M.gguf` | `5.18 GB` | Open Apache-2.0 DiT (20 steps, CFG 3.5) |
 | Image (`Chroma1-HD`) | `text_encoders\t5xxl_fp8_e4m3fn_scaled.safetensors` | `4.80 GB` | T5-XXL FP8 encoder |
-| Image (`NewBie-Image`) | `diffusion_models\NewBie-Image-Exp0.1-bf16.safetensors` | `6.49 GB` | 20-step illustration DiT (`~27.1 s`) |
-| Image (`NewBie-Image`) | `text_encoders\gemma_3_4b_it_bf16.safetensors` + `jina_clip_v2_bf16.safetensors` | `7.23 + 1.04 GB` | Dual CLIP encoder (`type: newbie`) |
-| Shared VAE | `vae\ae.safetensors` | `0.31 GB` | Flux/Chroma/Z-Image/NewBie VAE |
+| Shared VAE | `vae\ae.safetensors` | `0.31 GB` | Flux/Chroma/Z-Image VAE |
 | Image Edit (`Qwen-Image-Edit`) | `unet\Qwen_Image_Edit-Q4_K_M.gguf` | `12.17 GB` | Qwen-Image-Edit DiT (`~49.5 s`, edit-only) |
 | Image Edit | `loras\Qwen-Image-Edit-Lightning-4steps-V1.0.safetensors` | `1.58 GB` | 4-step distillation LoRA |
 | Image Edit | `text_encoders\qwen_2.5_vl_7b_fp8_scaled.safetensors` | `8.74 GB` | Qwen2.5-VL 7B encoder |
 | Image Edit | `vae\qwen_image_vae.safetensors` | `0.24 GB` | Qwen-Image VAE |
-| Video (`Wan 2.2`) | `unet\Wan2.2-TI2V-5B-Q6_K.gguf` | `3.92 GB` | TI2V-5B video DiT (16 steps) |
+| Video (`Wan 2.2 14B MoE`) | `unet\Wan2.2-T2V-A14B-{High,Low}Noise-Q4_K_M.gguf` | `2x 8.99 GB` | Dual-expert 14B T2V MoE (+ LightX2V 6-step LoRAs `2x 1.14 GB`) |
 | Video (`Wan 2.2`) | `text_encoders\umt5_xxl_fp8_e4m3fn_scaled.safetensors` | `6.27 GB` | UMT5-XXL encoder |
-| Video (`Wan 2.2`) | `vae\wan2.2_vae.safetensors` | `1.31 GB` | Wan 2.2 3D-VAE |
+| Video (`Wan 2.2`) | `vae\wan_2.1_vae.safetensors` | `0.24 GB` | Wan 2.1 video VAE |
+| Video Audio (`MMAudio`) | `mmaudio\{mmaudio_large_44k_v2,synchformer,vae_44k,DFN5B-CLIP,bigvgan_generator.pt}` | `~5.22 GB` | Synced 44.1 kHz AAC audio track |
 
-Open WebUI uses four separate image connections (`comfyui-zimage`, `comfyui-chroma`, `comfyui-newbie` for `image_generation` only; `comfyui-qwen-edit` for `image_edit` only) so an image-generation model name can't be injected into the edit workflow.
+Open WebUI uses three separate image connections (`comfyui-zimage`, `comfyui-chroma` for `image_generation` only; `comfyui-qwen-edit` for `image_edit` only) plus `comfyui-video-14b` (`Wan 2.2 T2V-A14B MoE + MMAudio`) so an image-generation model name can't be injected into the edit workflow.
 
 ## 5. Hybrid RAG, tool search & audio pipeline
 
 - **RAG:** `Docling Serve` converts PDFs/DOCX into Markdown with tables intact. Open WebUI splits with `character` + `enable_markdown_header_text_splitter=True` (`1200 / 180`), rewrites follow-up queries, retrieves top 20 via `bge-m3:latest` (GPU) + BM25, and reranks to top 5 with `BAAI/bge-reranker-v2-m3` on 6 P-cores (`threshold=0.18`).
-- **Tool search:** `chat.tool_search.enable=True` (`bm25`, `defer_builtin_tools=True`) keeps only `generate_image`, `search_web`, `fetch_url`, `calculate_math`, and `get_current_datetime` always loaded, cutting unused schema tokens from every prompt.
+- **Tool search:** `chat.tool_search.enable=True` (`bm25`, `defer_builtin_tools=True`) keeps only `generate_image`, `generate_video`, `search_web`, `fetch_url`, `calculate_math`, and `get_current_datetime` always loaded, cutting unused schema tokens from every prompt.
 - **Audio (`0 MiB` VRAM):** `Speaches` CPU runs `Systran/faster-whisper-base` (INT8, 6 P-cores, `TTL=1800s`, ~0.89–0.94 s warm) for DE/EN/TR transcription. `tts-router` preloads `de_DE-ramona-low`, `en_US-amy-medium`, and `tr_TR-antalia-medium` on startup (fast LAME MP3 `-b:a 64k -compression_level 0`, ~0.21–0.36 s warm). Higher-quality voices (`de_DE-lila_hokuspokus-high`, `de_DE-thorsten-high`, `tr_TR-fettah-medium`, and `Kokoro-82M` EN) remain selectable, including via the `auto_hq` preset.
 
 ## 6. Verification checks

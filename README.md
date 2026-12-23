@@ -37,9 +37,9 @@ flowchart TB
     end
 
     subgraph HOST["Windows 11 host (native CUDA 13.3 + ~24 GB free DDR5)"]
-        OLLAMA["Ollama 0.40.22 (:11434 · WSL2 only)\nFLASH_ATTN=1 · KV=q8_0 · MAX_LOADED=2"]
+        OLLAMA["Ollama 0.40.23 (:11434 · WSL2 only)\nFLASH_ATTN=1 · KV=q8_0 · MAX_LOADED=2"]
         LLAMA["llama-server b13638 (:8085 · WSL2 only · 0 MiB idle)\nRouter mode · qwen4-35b-a3b (MTP + NVMe Engram)"]
-        COMFY["ComfyUI v0.49.0 (:8188 · SageAttention · --reserve-vram 0.4)\nZ-Image-Turbo · Chroma1-HD · NewBie-Image · Qwen-Image-Edit · Wan 2.2\nollama_vram_guard + ModelUsePyTorchAttention"]
+        COMFY["ComfyUI v0.49.0 (:8188 · SageAttention · --reserve-vram 0.4)\nZ-Image-Turbo · Chroma1-HD · Qwen-Image-Edit · Wan 2.2 14B MoE + MMAudio\\nollama_vram_guard + FreeLatentVRAM + ModelUsePyTorchAttention"]
     end
 
     subgraph GPU["RTX 4070 SUPER (12,282 MiB GDDR6X · 504.2 GB/s)"]
@@ -80,19 +80,18 @@ Because the i5-14400F has no iGPU, Windows and the browser already take ~800–1
 | `gemma4:26b` (16k, alone) | Ollama · Sparse-MoE 26B-A4B (GPU + DDR5) | `~10.5 GiB + 8.5 GB` | 38.8 tok/s |
 | `qwen4-35b-a3b` (16k / 32k) | `llama-server` · UD-IQ4_XS + 10.7 GB Engram + MTP (`n-cpu-moe=23`) | `11,171 / 827 MiB` (0 idle) | 40–50.5 tok/s decode, 208.6 prefill |
 
-In Open WebUI I turned on BM25 tool search (`chat.tool_search.enable=True`) and disabled unused built-in tool schemas on `gemma4-voice:e4b`. Earlier, Open WebUI was attaching over 6,000 tokens of tool definitions to short voice prompts; now only the five core tools stay always loaded for regular chat models.
+In Open WebUI I turned on BM25 tool search (`chat.tool_search.enable=True`) and disabled unused built-in tool schemas on `gemma4-voice:e4b`. Earlier, Open WebUI was attaching over 6,000 tokens of tool definitions to short voice prompts; now only the six core tools stay always loaded for regular chat models.
 
 Image and video jobs can't share 12 GB with a loaded LLM, so `comfyui/custom_nodes/ollama_vram_guard/__init__.py` handles the swap. Before a ComfyUI prompt runs, it unloads both Ollama (`keep_alive: 0`) and `llama-server` (`/models/unload`). After decoding, and in a `PromptQueue.task_done` hook if a job fails or gets cancelled, it frees ComfyUI's VRAM so chat models can load back in.
 
 ### ComfyUI workflows and the Qwen-Image-Edit fix
 ComfyUI runs natively on Windows with CUDA 13.0, `triton-windows`, and `SageAttention`. On the 4070 SUPER, BF16 attention at `seq=8192` drops from 17.33 ms to 6.75 ms.
 
-In Open WebUI, the models are split into four separate image connections so generation and editing can't overwrite each other's UNet name:
+In Open WebUI, the models are split into three separate image connections so generation and editing can't overwrite each other's UNet name:
 - **`Z-Image-Turbo` (default):** 8 steps with `ConditioningZeroOut`, ~13.6 s for `1024x1024`.
 - **`Chroma1-HD`:** 20 steps, CFG 3.5, `min_padding=0`, ~62 s for `1024x1024`.
-- **`NewBie-Image Exp0.1`:** 20 steps with `DualCLIPLoader`, ~27.1 s for `1024x1024` illustrations.
 - **`Qwen-Image-Edit` (edit-only):** Running Qwen-Image-Edit under global `--use-sage-attention` produced silent NaNs and saved black 3 KB PNGs. I added a small `ModelUsePyTorchAttention` node to `ollama_vram_guard` that switches only that model back to PyTorch SDPA, leaving SageAttention on for everything else. Replacing the redundant second vision-encoder pass at `cfg=1.0` with `ConditioningZeroOut` brought edit runs from ~83 s down to ~49.5 s.
-- **`Wan 2.2 TI2V-5B` (video):** 16 steps (`832x480`, 49 frames at 24 fps MP4) with SageAttention.
+- **`Wan 2.2 T2V-A14B MoE + MMAudio 44k v2` (video):** Dual-expert Q4_K_M + LightX2V 6-step LoRAs (`960x544`, 81 frames / 5 s at 16 fps MP4 with synced 44.1 kHz AAC audio, ~241 s). `FreeLatentVRAM` frees the High-Noise expert before loading Low-Noise.
 
 ### Fast CPU-only voice pipeline
 Audio never touches VRAM. `speaches` runs `Systran/faster-whisper-base` (INT8, pinned to 6 P-cores with a 30-minute TTL), which cut warm transcription from ~2.1 s (on `small`) down to ~0.9 s and cold loads from ~7.3 s to ~2.0 s.
@@ -137,7 +136,7 @@ local-ai-workstation/
 │   └── tts-router/{Dockerfile, app.py}
 └── comfyui/
     ├── custom_nodes/ollama_vram_guard/__init__.py
-    └── workflows/                            # Z-Image-Turbo, Chroma1-HD, NewBie, Qwen-Edit, Wan 2.2
+    └── workflows/                            # Z-Image-Turbo, Chroma1-HD, Qwen-Edit, Wan 2.2 14B MoE + MMAudio
 ```
 
 ## Getting started

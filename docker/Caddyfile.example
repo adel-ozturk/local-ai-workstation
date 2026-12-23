@@ -1,21 +1,23 @@
 # Copy this file to Caddyfile and replace 192.168.1.100 / ai-workstation.local
 # with your workstation's static LAN IP and local hostname.
 {
-    auto_https disable_redirects
-    default_sni 192.168.1.100
+	auto_https disable_redirects
+	default_sni 192.168.1.100
 }
 
 https://localhost:3000, https://127.0.0.1:3000, https://192.168.1.100:3000, https://ai-workstation.local:3000 {
-    tls internal
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains"
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "SAMEORIGIN"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        Permissions-Policy "geolocation=(), payment=(), usb=()"
-        -Server
-    }
-    reverse_proxy open-webui:8080 {
-        flush_interval -1
-    }
+	tls internal
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), payment=(), usb=()"
+		-Server
+	}
+
+	reverse_proxy open-webui:8080 {
+		flush_interval -1
+	}
 }
