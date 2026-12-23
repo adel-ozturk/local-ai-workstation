@@ -339,9 +339,10 @@ async def sync():
             }
         },
     )
+    _sync_vram_arbitrator_filter()
     print(
         f"[OK] Synced {len(updates)} Open WebUI config keys + "
-        "4 ComfyUI image connections + gemma4-voice:e4b + qwen4-35b-a3b (llama-server :8085)"
+        "4 ComfyUI image connections + gemma4-voice:e4b + qwen4-35b-a3b (llama-server :8085) + vram_arbitrator filter"
     )
 
 
@@ -425,6 +426,158 @@ def _sync_model_preset(
             "VALUES (?, ?, NULL, ?, ?, NULL, ?)",
             (vid, model_id, snap, admin_id, ts),
         )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+VRAM_ARBITRATOR_CODE = '''"""
+title: Automatic VRAM Arbitrator (Ollama <-> llama-server)
+description: Automatically evicts conflicting LLM backends from the RTX 4070 SUPER before switching between Ollama and llama-server (Qwen4-35B-A3B).
+version: 1.0.0
+"""
+import asyncio
+import json
+import time
+import urllib.error
+import urllib.request
+from typing import Optional
+from pydantic import BaseModel, Field
+
+
+class Filter:
+    class Valves(BaseModel):
+        priority: int = Field(default=0, description="Filter priority (0 runs first)")
+        ollama_url: str = Field(default="http://host.docker.internal:11434", description="Ollama base URL")
+        llama_server_url: str = Field(default="http://host.docker.internal:8085", description="llama-server Router URL")
+        llama_server_api_key: str = Field(default="local-llama-key", description="llama-server bearer API key")
+        preserve_embedding_models: bool = Field(
+            default=True,
+            description="Keep tiny embedding models (e.g. bge-m3) in VRAM when switching to llama-server (~827 MiB headroom fits bge-m3)",
+        )
+
+    def __init__(self):
+        self.valves = self.Valves()
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _http_json(self, url: str, payload: Optional[dict] = None, timeout: float = 3.0, bearer: Optional[str] = None):
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+        try:
+            with self._opener.open(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return resp.status, (json.loads(raw) if raw.strip() else {})
+        except urllib.error.HTTPError as e:
+            return e.code, {}
+        except Exception:
+            return 0, {}
+
+    def _arbitrate_sync(self, model_id: str) -> None:
+        if not model_id:
+            return
+        llama_url = self.valves.llama_server_url.rstrip("/")
+        ollama_url = self.valves.ollama_url.rstrip("/")
+        key = self.valves.llama_server_api_key
+
+        st, mdata = self._http_json(f"{llama_url}/models", timeout=1.5, bearer=key)
+        entries = mdata.get("data", []) if (st == 200 and isinstance(mdata, dict)) else []
+        llama_ids = {e.get("id") for e in entries if e.get("id")}
+        loaded_llama = [
+            e.get("id") for e in entries
+            if e.get("id") and (
+                (e.get("status") or {}).get("value") if isinstance(e.get("status"), dict) else e.get("status")
+            ) in ("loaded", "loading")
+        ]
+
+        if model_id in llama_ids:
+            # Switching TO llama-server (Qwen4): evict any heavy Ollama LLMs first
+            ost, ps = self._http_json(f"{ollama_url}/api/ps", timeout=1.5)
+            if ost != 200:
+                return
+            to_evict = []
+            for m in (ps.get("models") or []):
+                name = m.get("model") or m.get("name") or ""
+                if not name:
+                    continue
+                if self.valves.preserve_embedding_models and any(k in name.lower() for k in ("bge", "embed", "nomic")):
+                    continue
+                code, _ = self._http_json(f"{ollama_url}/api/generate", {"model": name, "keep_alive": 0}, timeout=8.0)
+                if code != 200:
+                    self._http_json(f"{ollama_url}/api/embed", {"model": name, "input": "", "keep_alive": 0}, timeout=8.0)
+                to_evict.append(name)
+            if to_evict:
+                for _ in range(20):
+                    cst, check = self._http_json(f"{ollama_url}/api/ps", timeout=1.5)
+                    if cst == 200:
+                        rem = {(x.get("model") or x.get("name") or "") for x in (check.get("models") or [])}
+                        if not any(n in rem for n in to_evict):
+                            break
+                    time.sleep(0.15)
+        else:
+            # Switching TO Ollama: unload any resident llama-server model first
+            if not loaded_llama:
+                return
+            for mid in loaded_llama:
+                code, _ = self._http_json(f"{llama_url}/models/unload", {"model": mid}, timeout=8.0, bearer=key)
+                if code != 200:
+                    self._http_json(f"{llama_url}/models/unload", {"model_name": mid}, timeout=8.0, bearer=key)
+            for _ in range(25):
+                cst, check = self._http_json(f"{llama_url}/models", timeout=1.5, bearer=key)
+                if cst == 200 and isinstance(check, dict):
+                    still = [
+                        e.get("id") for e in (check.get("data") or [])
+                        if ((e.get("status") or {}).get("value") if isinstance(e.get("status"), dict) else e.get("status")) in ("loaded", "loading")
+                    ]
+                    if not still:
+                        break
+                time.sleep(0.15)
+
+    async def inlet(self, body: dict, __user__: Optional[dict] = None) -> dict:
+        try:
+            model_id = str(body.get("model") or "").strip()
+            await asyncio.to_thread(self._arbitrate_sync, model_id)
+        except Exception:
+            pass
+        return body
+'''
+
+
+def _sync_vram_arbitrator_filter(db_path: str = "/app/backend/data/webui.db") -> None:
+    """Idempotently installs/updates the global VRAM Arbitrator Filter (Ollama <-> llama-server)."""
+    p = Path(db_path)
+    if not p.is_file():
+        return
+    conn = sqlite3.connect(str(p))
+    try:
+        cur = conn.cursor()
+        admin_row = cur.execute("SELECT id FROM user WHERE role='admin' ORDER BY created_at ASC LIMIT 1").fetchone()
+        if not admin_row:
+            return
+        admin_id = admin_row[0]
+        ts = int(time.time())
+        fid = "vram_arbitrator"
+        meta = json.dumps({
+            "description": "Automatischer VRAM-Arbitrator zwischen Ollama und llama-server (Qwen4-35B-A3B)",
+            "manifest": {
+                "title": "Automatic VRAM Arbitrator (Ollama <-> llama-server)",
+                "version": "1.0.0",
+            },
+        }, separators=(",", ":"))
+        existing = cur.execute("SELECT id FROM function WHERE id=?", (fid,)).fetchone()
+        if existing:
+            cur.execute(
+                "UPDATE function SET name=?, type='filter', content=?, meta=?, is_active=1, is_global=1, updated_at=? WHERE id=?",
+                ("Automatic VRAM Arbitrator", VRAM_ARBITRATOR_CODE, meta, ts, fid),
+            )
+        else:
+            cur.execute(
+                "INSERT INTO function (id, user_id, name, type, content, meta, valves, is_active, is_global, updated_at, created_at) "
+                "VALUES (?, ?, ?, 'filter', ?, ?, '{}', 1, 1, ?, ?)",
+                (fid, admin_id, "Automatic VRAM Arbitrator", VRAM_ARBITRATOR_CODE, meta, ts, ts),
+            )
         conn.commit()
     finally:
         conn.close()

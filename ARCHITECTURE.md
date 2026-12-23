@@ -83,6 +83,18 @@ Turn on *Expose Ollama to the network* in the Ollama tray settings (`0.0.0.0:114
 - Open WebUI connects to `http://host.docker.internal:8085/v1` via its OpenAI-compatible local connection (`connection_type: local`, no cloud traffic).
 - Copy `llama-server/presets.ini.example` to `llama-server/presets.ini` and update model paths. Defaults include `sleep-idle-seconds = 300` (0 MiB idle VRAM), `flash-attn = on`, `cache-type-k/v = q8_0`, `spec-type = draft-mtp` (`n-max=3`), `override-tensor = per_layer_token_embd=CPU`, and `n-cpu-moe=23` (16k) / `24` (32k).
 
+- **Calibration (RTX 4070 SUPER, i5-14400F, DDR5-5600, PCIe 4.0 NVMe, `UD-IQ4_XS`, 16k):**
+
+  | Configuration | VRAM used / free | Decode |
+  | :--- | ---: | ---: |
+  | `--moe-cache-fit` (auto) | `11,182 / 816 MiB` | `19.5 tok/s` |
+  | `--moe-cache-mib 7800`, `cpu-share 1.0` | `11,396 / 602 MiB` | `36.4 tok/s` |
+  | `--n-cpu-moe 22`, `-t 10` | `11,596 / 402 MiB` | `39.7-44.9 tok/s` |
+  | **`--n-cpu-moe 23`, `-t 6 -tb 10`, `--cpu-range 0-11`, `--cpu-range-batch 0-15`, MTP `n-max=3`** | **`11,171 / 827 MiB`** | **`40-50.5 tok/s`** (~208 tok/s warm prefill) |
+
+  The static expert split beat the dynamic MoE cache on this machine. At `n-cpu-moe 22` the free VRAM drops to ~400 MiB, which leaves no headroom on Windows.
+- **Automatic VRAM switching:** `docker/sync_webui_config.py` installs a global Open WebUI filter (`vram_arbitrator`, `is_global=1`). Before each chat turn it checks the target model. If it is a `llama-server` model, it unloads resident Ollama LLMs (keeping embedding models like `bge-m3`). If it is an Ollama model, it calls `POST /models/unload` on `llama-server`. Tested in both directions inside the `open-webui` container.
+
 ### Native ComfyUI (`v0.49.0`) + SageAttention + `ollama_vram_guard`
 - Pinned commits: `comfyanonymous/ComfyUI @ 08915eed4d82ef3503c78de6613f2e82faa5a8c0`, `city96/ComfyUI-GGUF @ 6ea2651e7df66d7585f6ffee804b20e92fb38b8a`.
 - Python environment (`uv`, Python 3.12): `torch==2.14.1+cu130`, `torchvision==0.29.1`, `torchaudio==2.11.0`, `triton-windows==3.9.0.post30`, `sageattention==1.0.6`.
