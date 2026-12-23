@@ -6,6 +6,8 @@ Caddyfile
 !Caddyfile.example
 docker/searxng/settings.yml
 !docker/searxng/settings.yml.example
+llama-server/presets.ini
+!llama-server/presets.ini.example
 
 # Certificates, Private Keys & Databases
 *.crt
@@ -20,7 +22,7 @@ data/
 vector_db/
 workspace/
 
-# Large Model Weights, Caches & Virtual Environments
+# Large Model Weights, Binaries, Caches & Virtual Environments
 *.gguf
 *.safetensors
 *.onnx
@@ -28,6 +30,10 @@ workspace/
 *.bin
 *.pt
 *.pth
+llama-server/*.exe
+llama-server/*.dll
+llama-server/logs/
+models/
 .venv/
 __pycache__/
 *.pyc

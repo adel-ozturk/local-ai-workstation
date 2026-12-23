@@ -1,9 +1,10 @@
 """Idempotent configuration sync for Open WebUI v0.14.0 SQLite config store.
 
-Ensures Image (Chroma1-HD + Qwen-Image-Edit), Video (Wan 2.2 TI2V-5B),
-MCP Tool Server (local-mcp-tools, Admin-only RBAC), Air-Gapped Jupyter Code Execution (Admin-only RBAC),
-Voice (DE+EN female), SearXNG, Docling Markdown-RAG, and YouTube (de,en) stay synchronized
-while preserving user accounts, chats, and any extra UI-added MCP servers.
+Keeps the four dedicated ComfyUI image connections (Z-Image-Turbo default, Chroma1-HD,
+NewBie-Image Exp0.1, Qwen-Image-Edit), Video (Wan 2.2 TI2V-5B), local llama-server
+router mode (Qwen4-35B-A3B on :8085), BM25 tool search, admin-only MCP and Jupyter
+sandbox settings, fast DE/EN/TR voice (Faster-Whisper base + local Piper ONNX),
+SearXNG, and Docling Markdown-RAG aligned while preserving user accounts and chats.
 """
 import asyncio
 import json
@@ -31,44 +32,110 @@ def _load_wf(filename: str) -> str:
 async def sync():
     jupyter_token = os.environ.get("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "")
 
-    # 1. Unified Image Connection (Chroma1-HD Text-to-Image + Qwen-Image-Edit 4-Step)
-    image_conn = normalize_image_connection({
-        "id": "comfyui-images",
-        "name": "ComfyUI (Chroma1-HD + Qwen-Image-Edit)",
+    # 1. Dedicated image connections (strict capability separation avoids generator/edit UNet collisions)
+    zimage_conn = normalize_image_connection({
+        "id": "comfyui-zimage",
+        "name": "ComfyUI Z-Image-Turbo (Fast, 8 Steps)",
         "type": "comfyui",
         "url": "http://host.docker.internal:8188",
         "key": "",
         "config": {
             "enable": True,
             "auth_type": "none",
-            "capabilities": {"image_generation": True, "image_edit": True},
-            "model_ids": ["Chroma1-HD-Q4_K_M.gguf", "Qwen_Image_Edit-Q4_K_M.gguf"],
+            "capabilities": {"image_generation": True, "image_edit": False},
+            "model_ids": ["z_image_turbo_bf16.safetensors"],
             "access_grants": PUBLIC_ACCESS_GRANTS,
             "size": "1024x1024",
-            "edit_size": "1024x1024",
-            "steps": 24,
+            "steps": 8,
+            "workflow": _load_wf("openwebui_z_image_turbo_api.json"),
+            "nodes": [
+                {"type": "prompt", "key": "text", "node_ids": ["4"]},
+                {"type": "width", "key": "width", "node_ids": ["6"]},
+                {"type": "height", "key": "height", "node_ids": ["6"]},
+                {"type": "n", "key": "batch_size", "node_ids": ["6"]},
+                {"type": "steps", "key": "steps", "node_ids": ["7"]},
+                {"type": "seed", "key": "seed", "node_ids": ["7"]},
+            ],
+        },
+    })
+
+    chroma_conn = normalize_image_connection({
+        "id": "comfyui-chroma",
+        "name": "ComfyUI Chroma1-HD (Detail, 20 Steps)",
+        "type": "comfyui",
+        "url": "http://host.docker.internal:8188",
+        "key": "",
+        "config": {
+            "enable": True,
+            "auth_type": "none",
+            "capabilities": {"image_generation": True, "image_edit": False},
+            "model_ids": ["Chroma1-HD-Q4_K_M.gguf"],
+            "access_grants": PUBLIC_ACCESS_GRANTS,
+            "size": "1024x1024",
+            "steps": 20,
             "workflow": _load_wf("openwebui_chroma1_hd_api.json"),
             "nodes": [
                 {"type": "prompt", "key": "text", "node_ids": ["5"]},
                 {"type": "negative_prompt", "key": "text", "node_ids": ["6"]},
-                {"type": "model", "key": "unet_name", "node_ids": ["1"]},
                 {"type": "width", "key": "width", "node_ids": ["7"]},
                 {"type": "height", "key": "height", "node_ids": ["7"]},
                 {"type": "n", "key": "batch_size", "node_ids": ["7"]},
                 {"type": "steps", "key": "steps", "node_ids": ["8"]},
                 {"type": "seed", "key": "seed", "node_ids": ["8"]},
             ],
+        },
+    })
+
+    newbie_conn = normalize_image_connection({
+        "id": "comfyui-newbie",
+        "name": "ComfyUI NewBie-Image Exp0.1 (Illustration, 20 Steps)",
+        "type": "comfyui",
+        "url": "http://host.docker.internal:8188",
+        "key": "",
+        "config": {
+            "enable": True,
+            "auth_type": "none",
+            "capabilities": {"image_generation": True, "image_edit": False},
+            "model_ids": ["NewBie-Image-Exp0.1-bf16.safetensors"],
+            "access_grants": PUBLIC_ACCESS_GRANTS,
+            "size": "1024x1024",
+            "steps": 20,
+            "workflow": _load_wf("openwebui_newbie_image_api.json"),
+            "nodes": [
+                {"type": "prompt", "key": "text", "node_ids": ["4"]},
+                {"type": "negative_prompt", "key": "text", "node_ids": ["5"]},
+                {"type": "width", "key": "width", "node_ids": ["6"]},
+                {"type": "height", "key": "height", "node_ids": ["6"]},
+                {"type": "n", "key": "batch_size", "node_ids": ["6"]},
+                {"type": "steps", "key": "steps", "node_ids": ["7"]},
+                {"type": "seed", "key": "seed", "node_ids": ["7"]},
+            ],
+        },
+    })
+
+    qwen_edit_conn = normalize_image_connection({
+        "id": "comfyui-qwen-edit",
+        "name": "ComfyUI Qwen-Image-Edit (4-Step Edit)",
+        "type": "comfyui",
+        "url": "http://host.docker.internal:8188",
+        "key": "",
+        "config": {
+            "enable": True,
+            "auth_type": "none",
+            "capabilities": {"image_generation": False, "image_edit": True},
+            "model_ids": ["Qwen_Image_Edit-Q4_K_M.gguf"],
+            "access_grants": PUBLIC_ACCESS_GRANTS,
+            "edit_size": "1024x1024",
             "edit_workflow": _load_wf("openwebui_qwen_image_edit_api.json"),
             "edit_nodes": [
                 {"type": "image", "key": "image", "node_ids": ["6"]},
                 {"type": "prompt", "key": "prompt", "node_ids": ["8"]},
-                {"type": "model", "key": "unet_name", "node_ids": ["1"]},
                 {"type": "seed", "key": "seed", "node_ids": ["11"]},
             ],
         },
     })
 
-    # 2. ComfyUI Video Connection (Wan 2.2 TI2V-5B Q6_K, 832x480 @ 24fps)
+    # 2. ComfyUI Video Connection (Wan 2.2 TI2V-5B Q6_K, 832x480 @ 24fps, 16 steps)
     video_conn = normalize_video_connection({
         "id": "comfyui-video",
         "name": "ComfyUI Video (Wan 2.2 TI2V-5B)",
@@ -94,7 +161,7 @@ async def sync():
         },
     })
 
-    # 3. Native MCP Streamable-HTTP Tool Server (Admin-only RBAC: access_grants=[] protects D:\AI\workspace!)
+    # 3. Native MCP Streamable-HTTP Tool Server (admin-only RBAC: access_grants=[] protects /workspace)
     existing_tools = await Config.get("tool_server.connections", []) or []
     other_tools = [
         t for t in existing_tools
@@ -115,13 +182,13 @@ async def sync():
         },
         "info": {
             "id": "local-mcp-tools",
-            "name": "Local MCP Tools (Workspace, Web, Zeit, Mathe)",
-            "description": "Gehaerter lokaler MCP-Server fuer D:\\AI\\workspace (Admin-only), Datum/Zeit, Web-Text und Mathe",
+            "name": "Local MCP Tools (Workspace, Web, Time, Math)",
+            "description": "Hardened local MCP server for /workspace (admin-only), datetime, web text, and math",
         },
     }
 
-    # 4. Least-Privilege User Permissions: regular 'user' accounts get Chat/Web/Image/Video,
-    #    while arbitrary Python Code-Interpreter access to D:\AI\workspace stays Admin-only!
+    # 4. Least-privilege user permissions: regular users get chat/web/image/video,
+    #    while Jupyter code execution on /workspace stays admin-only
     perms = await Config.get("user.permissions") or {}
     features = dict(perms.get("features") or {})
     features["video_generation"] = True
@@ -130,7 +197,7 @@ async def sync():
     features["code_interpreter"] = False
     perms["features"] = features
 
-    # Preserve admin-chosen default TTS voice in UI across restarts
+    # Preserve admin-chosen default TTS voice across restarts
     existing_tts_voice = await Config.get("audio.tts.voice")
     tts_voice = existing_tts_voice if existing_tts_voice else "auto"
 
@@ -140,8 +207,21 @@ async def sync():
         "ui.default_user_role": "pending",
         "ui.enable_community_sharing": False,
         "auth.admin.show": False,
-        "openai.enable": False,
-        # Ollama & Background Task Tuning (no serial Thinking blockades on NUM_PARALLEL=1, multi-turn RAG rewrite enabled)
+        # Local llama-server router mode (port 8085, WSL2-only, 0 MiB idle VRAM, no cloud traffic)
+        "openai.enable": True,
+        "openai.api_base_urls": ["http://host.docker.internal:8085/v1"],
+        "openai.api_keys": ["local-llama-key"],
+        "openai.api_configs": {
+            "0": {
+                "enable": True,
+                "tags": [{"name": "llama-server"}],
+                "prefix_id": "",
+                "model_ids": [],
+                "connection_type": "local",
+                "auth_type": "bearer",
+            }
+        },
+        # Ollama & background task tuning (no serial queue stalls on NUM_PARALLEL=1)
         "ollama.enable": True,
         "ollama.base_urls": ["http://host.docker.internal:11434"],
         "system_model.default": "",
@@ -150,7 +230,8 @@ async def sync():
         "system_model.tags.enable": False,
         "system_model.query.retrieval.enable": True,
         "system_model.query.search.enable": True,
-        # Hybrid-RAG + Docling Markdown Structure + Broadened Reranker Funnel + YouTube DE/EN
+        "system_model.voice.prompt.enable": False,
+        # Hybrid RAG + Docling Markdown structure + reranker + YouTube DE/EN/TR
         "rag.content_extraction_engine": "docling",
         "rag.docling_server_url": "http://docling:5001",
         "rag.embedding_engine": "ollama",
@@ -167,23 +248,23 @@ async def sync():
         "rag.top_k_reranker": 5,
         "rag.relevance_threshold": 0.18,
         "rag.youtube_loader_language": ["de", "en", "tr"],
-        # Private Local Web Search (SearXNG)
+        # Private local web search (SearXNG)
         "web.search.enable": True,
         "web.search.engine": "searxng",
         "web.search.searxng_query_url": "http://searxng:8080/search?q=<query>&format=json",
         "web.search.result_count": 5,
-        # Voice (DE+EN+TR Multi-Voice CPU, 0 MiB VRAM - weiblich & maennlich in UI waehlbar)
+        # Voice (DE/EN/TR CPU pipeline, 0 MiB VRAM)
         "audio.stt.engine": "openai",
         "audio.stt.openai.api_base_url": "http://speaches:8000/v1",
         "audio.stt.openai.api_key": "local-key",
-        "audio.stt.model": "Systran/faster-whisper-small",
+        "audio.stt.model": "Systran/faster-whisper-base",
         "audio.tts.engine": "openai",
         "audio.tts.openai.api_base_url": "http://tts-router:8001/v1",
         "audio.tts.openai.api_key": "local-key",
         "audio.tts.model": "auto-de-en-tr",
         "audio.tts.voice": tts_voice,
         "audio.tts.split_on": "punctuation",
-        # Real Air-Gapped Jupyter Code Execution & Code Interpreter (Admin-only via user.permissions)
+        # Air-gapped Jupyter code execution & interpreter (admin-only via user.permissions)
         "code_execution.enable": True,
         "code_execution.engine": "jupyter",
         "code_execution.jupyter.url": "http://jupyter:8888",
@@ -196,16 +277,27 @@ async def sync():
         "code_interpreter.jupyter.auth": "token",
         "code_interpreter.jupyter.auth_token": jupyter_token,
         "code_interpreter.jupyter.timeout": 120,
-        # MCP Tool Server (Admin-only via access_grants=[])
+        # MCP tool server (admin-only via access_grants=[])
         "tool_server.connections": [local_mcp] + other_tools,
-        # Image Generation & Editing (ComfyUI; prompt.enable=False avoids redundant Ollama load/unload swap before render)
+        # BM25 tool search: keeps unused built-in tool schemas out of every prompt
+        "chat.tool_search.enable": True,
+        "chat.tool_search.engine": "bm25",
+        "chat.tool_search.defer_builtin_tools": True,
+        "chat.tool_search.always_loaded": [
+            "generate_image",
+            "search_web",
+            "fetch_url",
+            "calculate_math",
+            "get_current_datetime",
+        ],
+        # Image generation & editing (ComfyUI; prompt.enable=False avoids an extra Ollama swap before render)
         "image_generation.enable": True,
         "image_generation.prompt.enable": False,
         "images.edit.enable": True,
-        "images.connections": [image_conn],
-        "image_generation.default_model": "comfyui-images:Chroma1-HD-Q4_K_M.gguf",
-        "images.edit.default_model": "comfyui-images:Qwen_Image_Edit-Q4_K_M.gguf",
-        # Video Generation (ComfyUI Wan 2.2 TI2V-5B)
+        "images.connections": [zimage_conn, chroma_conn, newbie_conn, qwen_edit_conn],
+        "image_generation.default_model": "comfyui-zimage:z_image_turbo_bf16.safetensors",
+        "images.edit.default_model": "comfyui-qwen-edit:Qwen_Image_Edit-Q4_K_M.gguf",
+        # Video generation (ComfyUI Wan 2.2 TI2V-5B)
         "video_generation.enable": True,
         "videos.connections": [video_conn],
         "video_generation.default_model": "comfyui-video:Wan2.2-TI2V-5B-Q6_K.gguf",
@@ -213,12 +305,55 @@ async def sync():
     }
 
     await Config.upsert(updates)
-    _sync_voice_model_preset()
-    print(f"[OK] Synced {len(updates)} hardened Open WebUI config keys + gemma4-voice:e4b (think=false)")
+    _sync_model_preset(
+        model_id="gemma4-voice:e4b",
+        param_updates={"think": False, "num_predict": 180, "keep_alive": "30m"},
+        default_description="Fast live-voice model (DE/EN/TR, thinking off, no tool schemas)",
+        grant_public=True,
+        meta_updates={
+            "capabilities": {
+                "vision": True,
+                "file_upload": True,
+                "web_search": False,
+                "image_generation": False,
+                "code_interpreter": False,
+                "builtin_tools": False,
+                "usage": True,
+            }
+        },
+    )
+    _sync_model_preset(
+        model_id="qwen4-35b-a3b",
+        param_updates={"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+        default_description="Qwen4-35B-A3B UD-IQ4_XS (llama-server router mode, MTP + NVMe Engram, hybrid MoE)",
+        grant_public=True,
+        meta_updates={
+            "capabilities": {
+                "vision": True,
+                "file_upload": True,
+                "web_search": True,
+                "image_generation": True,
+                "code_interpreter": True,
+                "builtin_tools": True,
+                "usage": True,
+            }
+        },
+    )
+    print(
+        f"[OK] Synced {len(updates)} Open WebUI config keys + "
+        "4 ComfyUI image connections + gemma4-voice:e4b + qwen4-35b-a3b (llama-server :8085)"
+    )
 
 
-def _sync_voice_model_preset(db_path: str = "/app/backend/data/webui.db") -> None:
-    """Ensure gemma4-voice:e4b defaults to think=false in Open WebUI with read access for all users."""
+def _sync_model_preset(
+    model_id: str,
+    param_updates: dict,
+    default_description: str,
+    grant_public: bool = False,
+    meta_updates: dict | None = None,
+    db_path: str = "/app/backend/data/webui.db",
+) -> None:
+    """Idempotently upsert a model preset in Open WebUI's SQLite DB without overwriting unrelated UI edits."""
     p = Path(db_path)
     if not p.is_file():
         return
@@ -229,16 +364,15 @@ def _sync_voice_model_preset(db_path: str = "/app/backend/data/webui.db") -> Non
         if not admin_row:
             return
         admin_id = admin_row[0]
-        model_id = "gemma4-voice:e4b"
         ts = int(time.time())
 
         existing = cur.execute("SELECT params, meta FROM model WHERE id=?", (model_id,)).fetchone()
         params = json.loads(existing[0]) if (existing and existing[0]) else {}
-        params["think"] = False
+        params.update(param_updates)
         meta = json.loads(existing[1]) if (existing and existing[1]) else {
             "profile_image_url": None,
             "background_image_url": None,
-            "description": "Ultraschnelles Live-Voice-Modell (DE/EN/TR, Thinking AUS, 8k Kontext)",
+            "description": default_description,
             "i18n": None,
             "capabilities": None,
             "knowledge": None,
@@ -246,6 +380,14 @@ def _sync_voice_model_preset(db_path: str = "/app/backend/data/webui.db") -> Non
             "voice": None,
             "voice_avatar": None,
         }
+        if meta_updates:
+            for mk, mv in meta_updates.items():
+                if isinstance(mv, dict) and isinstance(meta.get(mk), dict):
+                    merged = dict(meta[mk])
+                    merged.update(mv)
+                    meta[mk] = merged
+                else:
+                    meta[mk] = mv
         params_json = json.dumps(params, separators=(",", ":"))
         meta_json = json.dumps(meta, separators=(",", ":"))
         vid = str(uuid.uuid4())
@@ -262,16 +404,17 @@ def _sync_voice_model_preset(db_path: str = "/app/backend/data/webui.db") -> Non
                 (model_id, admin_id, model_id, params_json, meta_json, ts, ts, vid),
             )
 
-        grant = cur.execute(
-            "SELECT id FROM access_grant WHERE resource_type='model' AND resource_id=? AND principal_type='user' AND principal_id='*'",
-            (model_id,),
-        ).fetchone()
-        if not grant:
-            cur.execute(
-                "INSERT INTO access_grant (id, resource_type, resource_id, principal_type, principal_id, permission, created_at) "
-                "VALUES (?, 'model', ?, 'user', '*', 'read', ?)",
-                (str(uuid.uuid4()), model_id, ts),
-            )
+        if grant_public:
+            grant = cur.execute(
+                "SELECT id FROM access_grant WHERE resource_type='model' AND resource_id=? AND principal_type='user' AND principal_id='*'",
+                (model_id,),
+            ).fetchone()
+            if not grant:
+                cur.execute(
+                    "INSERT INTO access_grant (id, resource_type, resource_id, principal_type, principal_id, permission, created_at) "
+                    "VALUES (?, 'model', ?, 'user', '*', 'read', ?)",
+                    (str(uuid.uuid4()), model_id, ts),
+                )
 
         snap = json.dumps(
             {"name": model_id, "base_model_id": None, "params": params, "meta": meta},

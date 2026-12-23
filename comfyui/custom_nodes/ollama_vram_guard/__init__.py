@@ -14,14 +14,18 @@ from server import PromptServer
 
 logger = logging.getLogger("ollama_vram_guard")
 OLLAMA_URL = os.environ.get("OLLAMA_VRAM_GUARD_URL", "http://127.0.0.1:11434").rstrip("/")
+LLAMA_SERVER_URL = os.environ.get("LLAMA_SERVER_VRAM_GUARD_URL", "http://127.0.0.1:8085").rstrip("/")
+LLAMA_SERVER_KEY = os.environ.get("LLAMA_SERVER_API_KEY", "local-llama-key")
 
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _LAST_CLEANUP_TS = 0.0
 
 
-def _http_json(url: str, payload: dict | None = None, timeout: float = 5.0) -> tuple[int, dict]:
+def _http_json(url: str, payload: dict | None = None, timeout: float = 5.0, bearer_token: str | None = None) -> tuple[int, dict]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
     try:
         with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
@@ -63,6 +67,41 @@ def unload_all_ollama_models(ollama_url: str = OLLAMA_URL) -> list[str]:
     return unloaded
 
 
+def unload_all_llama_server_models(llama_url: str = LLAMA_SERVER_URL, api_key: str = LLAMA_SERVER_KEY) -> list[str]:
+    """Evicts every model currently loaded in llama-server Router Mode (/models -> /models/unload)."""
+    status, data = _http_json(f"{llama_url}/models", timeout=2.0, bearer_token=api_key)
+    if status != 200:
+        return []
+
+    entries = data.get("data", []) if isinstance(data, dict) else []
+    unloaded: list[str] = []
+    for entry in entries:
+        model_id = entry.get("id")
+        state = (entry.get("status") or {}).get("value") if isinstance(entry.get("status"), dict) else entry.get("status")
+        if not model_id or state not in ("loaded", "loading"):
+            continue
+        code, _ = _http_json(f"{llama_url}/models/unload", {"model": model_id}, timeout=8.0, bearer_token=api_key)
+        if code != 200:
+            _http_json(f"{llama_url}/models/unload", {"model_name": model_id}, timeout=8.0, bearer_token=api_key)
+        unloaded.append(model_id)
+
+    if unloaded:
+        for _ in range(20):
+            st, check = _http_json(f"{llama_url}/models", timeout=1.5, bearer_token=api_key)
+            if st == 200 and isinstance(check, dict):
+                still_loaded = [
+                    e.get("id") for e in (check.get("data") or [])
+                    if ((e.get("status") or {}).get("value") if isinstance(e.get("status"), dict) else e.get("status")) in ("loaded", "loading")
+                ]
+                if not still_loaded:
+                    break
+            time.sleep(0.25)
+        if torch.cuda.is_available():
+            free_mb = torch.cuda.mem_get_info()[0] / (1024 * 1024)
+            print(f"[OllamaVRAMGuard] Evicted llama-server models {unloaded} -> CUDA free: {free_mb:.0f} MiB", flush=True)
+    return unloaded
+
+
 def free_comfy_vram(reason: str = "node") -> float:
     """Releases all ComfyUI cached models and CUDA memory back to the OS/Ollama."""
     global _LAST_CLEANUP_TS
@@ -92,6 +131,10 @@ def _on_prompt_unload_ollama(json_data):
         unload_all_ollama_models(OLLAMA_URL)
     except Exception as exc:
         logger.warning("Ollama pre-prompt unload failed (non-fatal): %s", exc)
+    try:
+        unload_all_llama_server_models(LLAMA_SERVER_URL)
+    except Exception as exc:
+        logger.warning("llama-server pre-prompt unload failed (non-fatal): %s", exc)
     return json_data
 
 
@@ -207,12 +250,45 @@ class UnloadOllamaVRAM:
         return (text,)
 
 
+class ModelUsePyTorchAttention:
+    """Forces PyTorch SDPA on a specific model (prevents SageAttention NaNs on Qwen-Image-Edit while keeping global --use-sage-attention active for other models)."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MODEL",),
+            }
+        }
+
+    RETURN_TYPES = ("MODEL",)
+    RETURN_NAMES = ("model",)
+    FUNCTION = "patch"
+    CATEGORY = "VRAM Guard"
+
+    def patch(self, model):
+        from comfy.ldm.modules.attention import attention_pytorch
+
+        m = model.clone()
+        m.model_options = dict(m.model_options)
+        t_opts = dict(m.model_options.get("transformer_options") or {})
+
+        def _pytorch_override(func, *args, **kwargs):
+            return attention_pytorch(*args, **kwargs)
+
+        t_opts["optimized_attention_override"] = _pytorch_override
+        m.model_options["transformer_options"] = t_opts
+        return (m,)
+
+
 NODE_CLASS_MAPPINGS = {
     "FreeComfyVRAM": FreeComfyVRAM,
     "UnloadOllamaVRAM": UnloadOllamaVRAM,
+    "ModelUsePyTorchAttention": ModelUsePyTorchAttention,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "FreeComfyVRAM": "Free ComfyUI VRAM (After Decode)",
     "UnloadOllamaVRAM": "Unload Ollama VRAM (Pre-Render)",
+    "ModelUsePyTorchAttention": "Use PyTorch Attention (SageAttention NaN-Fix)",
 }

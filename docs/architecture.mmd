@@ -4,16 +4,16 @@ flowchart TB
         MOBILE["Mobile / LAN Client · https://192.168.1.100:3000\nTLS 1.3 + Voice Call | user (Chat/RAG/Voice/Media, no Host Workspace)"]
     end
 
-    subgraph DOCKER["Docker Desktop (WSL2 · 8 Containers · 4 Bridge Networks · 8.69 GiB Mem Cap · pids_limit + cap_drop)"]
+    subgraph DOCKER["Docker Desktop (WSL2 · 8 Containers · 4 Bridge Networks · 8.94 GiB Mem Cap · pids_limit + cap_drop)"]
         subgraph EDGE["edge_net"]
             CADDY["Caddy 2 Reverse Proxy (0.0.0.0:3000 TCP/UDP, 192m)\ntls internal · HSTS · Security Headers · HTTP/3"]
         end
 
-        WEBUI["Open WebUI v0.14.0 (Internal :8080, 2816m)\nOMP/MKL=6 P-Cores · sync_webui_config.py · SQLite + ChromaDB + bge-reranker-v2-m3"]
+        WEBUI["Open WebUI v0.14.0 (Internal :8080, 2816m)\nOMP/MKL=6 P-Cores · BM25 Tool Search · sync_webui_config.py · ChromaDB + bge-reranker-v2-m3"]
 
         subgraph SVC["services_net (Isolated from Jupyter & MCP)"]
-            SPEACHES["Speaches CPU (:8000, 1536m, 0 VRAM)\nFaster-Whisper small INT8 + Kokoro-82M (EN)"]
-            TTS["TTS-Router (:8001, 640m, cap_drop: ALL)\nAuto DE/EN/TR (< 1 ms) · 5 Piper ONNX + Kokoro"]
+            SPEACHES["Speaches CPU (:8000, 1536m, 0 VRAM)\nFaster-Whisper base INT8 (6P, TTL 1800s) + Kokoro-82M"]
+            TTS["TTS-Router (:8001, 896m, cap_drop: ALL)\nAuto DE/EN/TR (< 1 ms) · 6 Preloaded Piper ONNX + Kokoro"]
             DOCLING["Docling Serve CPU (:5001, 2048m, OMP=4)\nLayout- & Table-Preserving PDF/DOCX -> Markdown"]
             SEARX["SearXNG (:8080, 384m)\nPrivate Local Metasearch (JSON, 0 API Keys)"]
         end
@@ -28,12 +28,13 @@ flowchart TB
     end
 
     subgraph HOST["Windows 11 Host (Native CUDA 13.3 + ~24 GB Free DDR5 · WSL2-Only Firewall)"]
-        OLLAMA["Ollama 0.40.22 (0.0.0.0:11434 · WSL2-Only)\nFLASH_ATTN=1 · KV=q8_0 · OVERHEAD=256M · MAX_LOADED=2\ngemma4:12b · qwen3.5:9b-64k · qwen3:14b-8k · gemma4:26b · bge-m3"]
-        COMFY["ComfyUI v0.49.0 (0.0.0.0:8188 · SageAttention · --reserve-vram 0.4)\nChroma1-HD · Qwen-Image-Edit 4-Step · Wan 2.2 TI2V-5B\nollama_vram_guard v2: Pre-Prompt Evict + Post/Fail-Safe Cleanup"]
+        OLLAMA["Ollama 0.40.22 (0.0.0.0:11434 · WSL2-Only)\nFLASH_ATTN=1 · KV=q8_0 · OVERHEAD=256M · MAX_LOADED=2\ngemma4:12b · gemma4-voice:e4b · qwen3.5:9b-64k · qwen3:14b-8k · gemma4:26b · bge-m3"]
+        LLAMA["llama-server b13638 (0.0.0.0:8085 · WSL2-Only · 0 MiB Idle)\nRouter Mode · qwen4-35b-a3b (UD-IQ4_XS + MTP + NVMe Engram)"]
+        COMFY["ComfyUI v0.49.0 (0.0.0.0:8188 · SageAttention · --reserve-vram 0.4)\nZ-Image-Turbo · Chroma1-HD · NewBie-Image · Qwen-Image-Edit · Wan 2.2\nollama_vram_guard + ModelUsePyTorchAttention"]
     end
 
     subgraph GPU["NVIDIA GeForce RTX 4070 SUPER (12,282 MiB GDDR6X · 504.2 GB/s) — Time-Multiplexed"]
-        VRAM["Mode A (Chat/RAG): LLM + bge-m3 100% GPU (9.5-11.0 GiB)\nMode B (Media): Ollama 0 MiB + ComfyUI SageAttention (9.4-11.0 GiB)"]
+        VRAM["Mode A (Chat/RAG): Ollama LLM + bge-m3 OR llama-server qwen4-35b-a3b\nMode B (Media): LLMs Unloaded + ComfyUI SageAttention (9.4-11.0 GiB)"]
     end
 
     BROWSER --> CADDY
@@ -47,7 +48,10 @@ flowchart TB
     WEBUI --> MCP
     WEBUI --> JUPYTER
     WEBUI -->|host.docker.internal:11434| OLLAMA
+    WEBUI -->|host.docker.internal:8085| LLAMA
     WEBUI -->|host.docker.internal:8188| COMFY
-    COMFY -.->|Pre-Prompt keep_alive=0| OLLAMA
+    COMFY -.->|Pre-Prompt Unload| OLLAMA
+    COMFY -.->|Pre-Prompt Unload| LLAMA
     OLLAMA --> VRAM
+    LLAMA --> VRAM
     COMFY --> VRAM

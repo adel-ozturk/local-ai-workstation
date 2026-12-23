@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import asyncio
 from collections import OrderedDict
 import gc
@@ -24,15 +25,16 @@ except ImportError:
 
 SPEACHES_BASE_URL = os.environ.get("SPEACHES_BASE_URL", "http://speaches:8000").rstrip("/")
 MODELS_DIR = Path(os.environ.get("PIPER_MODELS_DIR", "/models"))
-MAX_CACHED_PIPER_VOICES = int(os.environ.get("MAX_CACHED_PIPER_VOICES", "2"))
+MAX_CACHED_PIPER_VOICES = int(os.environ.get("MAX_CACHED_PIPER_VOICES", "4"))
 
 EN_MODEL = os.environ.get("TTS_EN_MODEL", "speaches-ai/Kokoro-82M-v1.0-ONNX")
 
-# Local Piper models (0 MiB VRAM, CPU ONNX)
+# Local Piper models (0 MiB VRAM, ultra-fast CPU ONNX)
 PIPER_VOICES: dict[str, tuple[str, str]] = {
     "lila": ("de_DE-lila_hokuspokus-high.onnx", "de"),
     "ramona": ("de_DE-ramona-low.onnx", "de"),
     "thorsten": ("de_DE-thorsten-high.onnx", "de"),
+    "amy": ("en_US-amy-medium.onnx", "en"),
     "antalia": ("tr_TR-antalia-medium.onnx", "tr"),
     "fettah": ("tr_TR-fettah-medium.onnx", "tr"),
 }
@@ -47,21 +49,23 @@ KOKORO_VOICES = {
 
 # Voices exposed in Open WebUI's dropdown (/v1/audio/voices)
 CATALOG_VOICES: list[dict[str, str]] = [
-    {"id": "auto", "name": "Auto Weiblich (DE Lila / EN Heart / TR Antalia)"},
+    {"id": "auto", "name": "Auto Weiblich – Ultra-Schnell (DE Ramona / EN Amy / TR Antalia)"},
+    {"id": "auto_hq", "name": "Auto Weiblich – High Quality (DE Lila / EN Heart / TR Antalia)"},
     {"id": "auto_male", "name": "Auto Männlich (DE Thorsten / EN Adam / TR Fettah)"},
-    {"id": "lila", "name": "Deutsch – Lila (Weiblich, High)"},
-    {"id": "ramona", "name": "Deutsch – Ramona (Weiblich)"},
+    {"id": "ramona", "name": "Deutsch – Ramona (Weiblich, Ultra-Schnell)"},
+    {"id": "lila", "name": "Deutsch – Lila (Weiblich, High Quality)"},
     {"id": "thorsten", "name": "Deutsch – Thorsten (Männlich, High)"},
+    {"id": "amy", "name": "Englisch – Amy (Weiblich, US, Ultra-Schnell)"},
     {"id": "antalia", "name": "Türkisch – Antalia (Weiblich, Medium)"},
     {"id": "fettah", "name": "Türkisch – Fettah (Männlich, Medium)"},
-    {"id": "af_heart", "name": "Englisch – Heart (Weiblich, US)"},
-    {"id": "af_bella", "name": "Englisch – Bella (Weiblich, US)"},
-    {"id": "af_nova", "name": "Englisch – Nova (Weiblich, US)"},
-    {"id": "af_sarah", "name": "Englisch – Sarah (Weiblich, US)"},
-    {"id": "bf_emma", "name": "Englisch – Emma (Weiblich, UK)"},
-    {"id": "am_adam", "name": "Englisch – Adam (Männlich, US)"},
-    {"id": "am_michael", "name": "Englisch – Michael (Männlich, US)"},
-    {"id": "bm_george", "name": "Englisch – George (Männlich, UK)"},
+    {"id": "af_heart", "name": "Englisch – Heart (Weiblich, US, Kokoro HQ)"},
+    {"id": "af_bella", "name": "Englisch – Bella (Weiblich, US, Kokoro)"},
+    {"id": "af_nova", "name": "Englisch – Nova (Weiblich, US, Kokoro)"},
+    {"id": "af_sarah", "name": "Englisch – Sarah (Weiblich, US, Kokoro)"},
+    {"id": "bf_emma", "name": "Englisch – Emma (Weiblich, UK, Kokoro)"},
+    {"id": "am_adam", "name": "Englisch – Adam (Männlich, US, Kokoro)"},
+    {"id": "am_michael", "name": "Englisch – Michael (Männlich, US, Kokoro)"},
+    {"id": "bm_george", "name": "Englisch – George (Männlich, UK, Kokoro)"},
 ]
 
 # Unambiguous language-specific characters
@@ -127,8 +131,8 @@ VOICE_ALIASES: dict[str, str] = {
     "tr": "antalia",
     "tr_female": "antalia",
     "tr_male": "fettah",
-    "en": "af_heart",
-    "en_female": "af_heart",
+    "en": "amy",
+    "en_female": "amy",
     "en_male": "am_adam",
 }
 
@@ -144,7 +148,25 @@ FORMAT_MIME = {
 _VOICE_CACHE: OrderedDict[str, Any] = OrderedDict()
 _VOICE_LOCK = threading.Lock()
 
-app = FastAPI(title="Local DE/EN/TR Multi-Voice TTS Router")
+
+def _preload_default_voices() -> None:
+    """Warm primary DE/EN/TR Piper voices on startup to eliminate cold-start voice latency."""
+    for key in ("ramona", "amy", "antalia"):
+        model_file, _ = PIPER_VOICES[key]
+        if (MODELS_DIR / model_file).is_file():
+            try:
+                _get_piper_voice(model_file)
+            except Exception:
+                pass
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    threading.Thread(target=_preload_default_voices, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Local DE/EN/TR Multi-Voice TTS Router", lifespan=_lifespan)
 
 
 def detect_language(text: str) -> str:
@@ -192,11 +214,22 @@ def resolve_target(requested_voice: str, text: str) -> tuple[str, str, str, str]
             return ("speaches", EN_MODEL, "am_adam", "en")
         return ("piper", PIPER_VOICES["thorsten"][0], "thorsten", "de")
 
-    # Default: auto (female)
+    if key == "auto_hq":
+        if lang == "tr":
+            return ("piper", PIPER_VOICES["antalia"][0], "antalia", "tr")
+        if lang == "en":
+            return ("speaches", EN_MODEL, "af_heart", "en")
+        return ("piper", PIPER_VOICES["lila"][0], "lila", "de")
+
+    # Default: auto (female, ultra-fast local Piper ONNX for DE/EN/TR)
     if lang == "tr":
         return ("piper", PIPER_VOICES["antalia"][0], "antalia", "tr")
     if lang == "en":
+        if (MODELS_DIR / PIPER_VOICES["amy"][0]).is_file():
+            return ("piper", PIPER_VOICES["amy"][0], "amy", "en")
         return ("speaches", EN_MODEL, "af_heart", "en")
+    if (MODELS_DIR / PIPER_VOICES["ramona"][0]).is_file():
+        return ("piper", PIPER_VOICES["ramona"][0], "ramona", "de")
     return ("piper", PIPER_VOICES["lila"][0], "lila", "de")
 
 
@@ -227,7 +260,7 @@ def _encode_wav_bytes(wav_bytes: bytes, response_format: str) -> tuple[bytes, st
         return wav_bytes, FORMAT_MIME["wav"]
 
     ffmpeg_args: dict[str, list[str]] = {
-        "mp3": ["-f", "mp3", "-codec:a", "libmp3lame", "-q:a", "4"],
+        "mp3": ["-f", "mp3", "-codec:a", "libmp3lame", "-b:a", "64k", "-compression_level", "0"],
         "opus": ["-f", "opus", "-codec:a", "libopus", "-b:a", "48k"],
         "flac": ["-f", "flac", "-codec:a", "flac"],
         "aac": ["-f", "adts", "-codec:a", "aac", "-b:a", "96k"],
