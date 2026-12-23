@@ -1,5 +1,4 @@
-# Copy this file to Caddyfile and replace 192.168.1.100 / ai-workstation.local
-# with your workstation's static LAN IP and local hostname.
+# Copy this file to Caddyfile and replace 192.168.1.100 / ai-workstation.local with your workstation values.
 {
 	auto_https disable_redirects
 	default_sni 192.168.1.100
