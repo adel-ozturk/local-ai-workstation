@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install lint and test dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+
+      - name: Lint Python
+        run: ruff check docker comfyui tests
+
+      - name: Run Python unit tests
+        run: pytest -v
+
+      - name: Run PowerShell script tests
+        run: pwsh -NoProfile -File tests/test_scripts.ps1
+
+      - name: Validate Docker Compose config (fail-fast secrets and valid render)
+        run: |
+          if WEBUI_SECRET_KEY="" JUPYTER_TOKEN=ci-dummy LLAMA_SERVER_API_KEY=ci-dummy docker compose -f docker/docker-compose.yml config -q 2>/dev/null; then
+            echo "Compose should fail when WEBUI_SECRET_KEY is missing"
+            exit 1
+          fi
+          if WEBUI_SECRET_KEY=ci-dummy JUPYTER_TOKEN="" LLAMA_SERVER_API_KEY=ci-dummy docker compose -f docker/docker-compose.yml config -q 2>/dev/null; then
+            echo "Compose should fail when JUPYTER_TOKEN is missing"
+            exit 1
+          fi
+          if WEBUI_SECRET_KEY=ci-dummy JUPYTER_TOKEN=ci-dummy LLAMA_SERVER_API_KEY="" docker compose -f docker/docker-compose.yml config -q 2>/dev/null; then
+            echo "Compose should fail when LLAMA_SERVER_API_KEY is missing"
+            exit 1
+          fi
+          WEBUI_SECRET_KEY=ci-dummy-secret JUPYTER_TOKEN=ci-dummy-token LLAMA_SERVER_API_KEY=ci-dummy-llama-key docker compose -f docker/docker-compose.yml config -q
+
+      - name: Check for forbidden files or private LAN references
+        run: |
+          if git ls-files | grep -E '(^|/)(\.env|settings\.yml|webui\.db)$|\.(key|pem|crt|db|sqlite3?)$'; then
+            echo "Forbidden file tracked in git"
+            exit 1
+          fi
+          if git grep -nE '192\.168\.17[789]\.|[A-Za-z0-9_-]+\.fritz\.box|D:[/\\]AI' -- ':!tests/test_repo_invariants.py' ':!.github/workflows/ci.yml'; then
+            echo "Private LAN or local drive marker found in tracked files"
+            exit 1
+          fi

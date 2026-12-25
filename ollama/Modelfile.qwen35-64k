@@ -1,4 +1,4 @@
-﻿FROM qwen3.5:9b-64k
+FROM qwen3.5:9b
 PARAMETER num_ctx 65536
 PARAMETER temperature 0.6
 PARAMETER top_p 0.95

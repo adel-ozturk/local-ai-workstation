@@ -11,12 +11,10 @@ Windows DWM and an open browser already use ~800–1,050 MiB of VRAM because the
 | `gemma4:12b` (16k) + `bge-m3` | Ollama, 100% GPU, vision + audio | `10,837 / 1,161 MiB` | `85.7 tok/s` |
 | `gemma4-voice:e4b` (8k) | Ollama, `think=false`, `num_predict=180`, no tools, `keep_alive=30m` | `6,224 / 5,774 MiB` | `90–120 tok/s` |
 | `qwen3.5:9b-64k` (64k) + `bge-m3` | Ollama, 100% GPU, `presence_penalty=1.2` | `9,537 / 2,461 MiB` | `72.2 tok/s` |
-| `qwen3:14b-8k` (8k) + `bge-m3` | Ollama, 100% GPU (capped at 8k to prevent layer spill) | `11,043 / 955 MiB` | `47.2 tok/s` |
-| `gemma4:26b` (16k, alone) | Ollama, Sparse-MoE 26B-A4B (spills ~8.5 GB into DDR5) | `~10.5 GiB + 8.5 GB` | `38.8 tok/s` |
 | `qwen4-35b-a3b` (16k / 32k) | `llama-server`, UD-IQ4_XS + 10.7 GB lazy NVMe Engram + MTP (`n-cpu-moe=23/24`) | `11,171 / 827 MiB` (0 idle) | `40–50.5 tok/s` decode, `208.6` prefill |
 
 Trade-offs:
-- `gemma4:26b` is noticeably slower because it spills into DDR5; I only use it when I want deeper reasoning without waking `llama-server`.
+- Previously benchmarked `gemma4:26b` (`38.8 tok/s` with ~8.5 GB DDR5 spill) and `qwen3:14b-8k` (`47.2 tok/s`), then retired both once `qwen4-35b-a3b` on `llama-server` covered heavy reasoning at `40–50.5 tok/s`.
 - `qwen4-35b-a3b` takes ~827 MiB headroom, which is just enough to keep `bge-m3` loaded if RAG is used, and drops back to 0 MiB VRAM after 5 minutes idle.
 - `OLLAMA_NUM_PARALLEL=1` avoids duplicating KV caches, so I disabled Open WebUI's automatic title, tag, and follow-up generation; otherwise those background requests queued behind my next chat turn.
 

@@ -1,22 +1,97 @@
 #Requires -RunAsAdministrator
+param(
+    [string]$LanSubnet = '192.168.1.0/24',
+    [switch]$AllowAllPrivateInterfaces
+)
+
 $ErrorActionPreference = 'Stop'
 
-Write-Host "=== KI-Setup Windows-Firewall Haertung (v3.4 - Port 3000 Home-LAN-only, Ollama 11434, ComfyUI 8188 & LlamaServer 8085 WSL2-only reboot-fest, uv-Python gehaertet) ===" -ForegroundColor Cyan
+function ConvertTo-UInt32([string]$Ip) {
+    $bytes = ([System.Net.IPAddress]::Parse($Ip)).GetAddressBytes()
+    if ($bytes.Length -ne 4) { throw "Expected IPv4 address: $Ip" }
+    [Array]::Reverse($bytes)
+    return [BitConverter]::ToUInt32($bytes, 0)
+}
 
-# 1. Uebermaessig offene Query-User-Regeln (Private + Public, Any) fuer Ollama, Docker, uv-Python UND llama-server deaktivieren!
-$wideOpenApps = @('ollama.exe', 'Docker Desktop Backend', 'python.exe', 'llama-server.exe')
-$openRules = Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
-    $_.DisplayName -in $wideOpenApps -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Enabled -eq 'True'
+function ConvertFrom-UInt32([uint32]$Value) {
+    $bytes = [BitConverter]::GetBytes($Value)
+    [Array]::Reverse($bytes)
+    return ([System.Net.IPAddress]::new($bytes)).ToString()
+}
+
+function Get-InverseIpv4Ranges([string[]]$Cidrs) {
+    $maxIp = [uint64]4294967295
+    # Always keep loopback (127.0.0.0/8) excluded from block ranges.
+    $excluded = New-Object System.Collections.Generic.List[hashtable]
+    $excluded.Add(@{ Start = [uint64](ConvertTo-UInt32 '127.0.0.0'); End = [uint64](ConvertTo-UInt32 '127.255.255.255') })
+
+    foreach ($cidr in $Cidrs) {
+        if ($cidr -notmatch '^(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})$') {
+            throw "Invalid IPv4 CIDR: $cidr"
+        }
+        $prefix = [int]$Matches[2]
+        if ($prefix -lt 1 -or $prefix -gt 32) {
+            throw "CIDR prefix must be between 1 and 32: $cidr"
+        }
+        $ipVal = [uint64](ConvertTo-UInt32 $Matches[1])
+        $mask = if ($prefix -eq 32) { $maxIp } else { ($maxIp -shl (32 - $prefix)) -band $maxIp }
+        $netStart = $ipVal -band $mask
+        $netEnd = $netStart -bor ($maxIp -bxor $mask)
+        $excluded.Add(@{ Start = $netStart; End = $netEnd })
+    }
+
+    $sorted = $excluded | Sort-Object { $_.Start }
+    $merged = New-Object System.Collections.Generic.List[hashtable]
+    foreach ($seg in $sorted) {
+        if ($merged.Count -eq 0 -or $seg.Start -gt ($merged[$merged.Count - 1].End + 1)) {
+            $merged.Add(@{ Start = $seg.Start; End = $seg.End })
+        } elseif ($seg.End -gt $merged[$merged.Count - 1].End) {
+            $merged[$merged.Count - 1].End = $seg.End
+        }
+    }
+
+    $ranges = New-Object System.Collections.Generic.List[string]
+    $cursor = [uint64]0
+    foreach ($seg in $merged) {
+        if ($cursor -lt $seg.Start) {
+            $ranges.Add("$(ConvertFrom-UInt32 ([uint32]$cursor))-$(ConvertFrom-UInt32 ([uint32]($seg.Start - 1)))")
+        }
+        $cursor = $seg.End + 1
+    }
+    if ($cursor -le $maxIp) {
+        $ranges.Add("$(ConvertFrom-UInt32 ([uint32]$cursor))-$(ConvertFrom-UInt32 ([uint32]$maxIp))")
+    }
+    return $ranges.ToArray()
+}
+
+Write-Host "=== Applying Windows Firewall rules (port 3000 -> $LanSubnet, backends -> WSL2 only) ===" -ForegroundColor Cyan
+
+# 1. Disable overly broad default "Query User" inbound Allow rules matched by executable path
+#    (avoids disabling unrelated local Python dev servers).
+$targetExePatterns = @(
+    '*ollama*.exe',
+    '*com.docker.backend.exe',
+    '*llama-server.exe',
+    '*\ComfyUI\.venv\*python*.exe',
+    '*\comfyui\.venv\*python*.exe',
+    '*\uv\python\*python*.exe'
+)
+$openRules = Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True -ErrorAction SilentlyContinue | Where-Object {
+    $_.DisplayName -notlike 'AI-Stack:*' -and $_.DisplayName -notlike 'KI-Setup:*'
 }
 foreach ($rule in $openRules) {
-    Disable-NetFirewallRule -Name $rule.Name
-    Write-Host "[OK] Deaktiviert (Offene Query-User Any-Regel '$($rule.DisplayName)'): $($rule.Name)" -ForegroundColor Yellow
+    $appFilter = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue
+    $prog = if ($appFilter) { [string]$appFilter.Program } else { "" }
+    if ($prog -and ($targetExePatterns | Where-Object { $prog -like $_ })) {
+        Disable-NetFirewallRule -Name $rule.Name
+        Write-Host "[OK] Disabled broad inbound rule '$($rule.DisplayName)' ($prog): $($rule.Name)" -ForegroundColor Yellow
+    }
 }
 
-# 2. Bestehende KI-Setup Regeln entfernen (fuer saubere Idempotenz)
-Get-NetFirewallRule -DisplayName 'KI-Setup:*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+# 2. Remove previous rules created by this script (including legacy KI-Setup:* prefix) for idempotency.
+Get-NetFirewallRule -DisplayName 'KI-Setup:*', 'AI-Stack:*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 
-# 3. Dynamische lokale WSL2/Hyper-V-Subnetze + Standard-WSL2-Ranges (Hyper-V wuerfelt vEthernet nach jedem Neustart in 172.16/12 & 192.168.112/20!)
+# 3. Allow loopback + standard WSL2/Hyper-V ranges plus any active vEthernet subnet.
 $wslSubnets = @('127.0.0.1/32', '172.16.0.0/12', '192.168.65.0/24', '192.168.112.0/20')
 $vEthIps = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
     $_.InterfaceAlias -like 'vEthernet*'
@@ -32,30 +107,25 @@ foreach ($ip in $vEthIps) {
         $wslSubnets += $cidr
     }
 }
-Write-Host "[INFO] Erlaubte Loopback/WSL2-Subnetze: $($wslSubnets -join ', ')" -ForegroundColor DarkCyan
+Write-Host "[INFO] Allowed loopback/WSL2 subnets: $($wslSubnets -join ', ')" -ForegroundColor DarkCyan
 
-# 4. Docker Desktop Backend: Internen WSL2/Container-Traffic explizit erlauben
+# 4. Allow Docker Desktop backend traffic from loopback/WSL2 only.
 $dockerExe = 'C:\Program Files\Docker\Docker\resources\com.docker.backend.exe'
 if (Test-Path $dockerExe) {
     New-NetFirewallRule `
-        -DisplayName 'KI-Setup: Allow Docker Backend (WSL2 Internal)' `
+        -DisplayName 'AI-Stack: Allow Docker Backend (WSL2 Internal)' `
         -Direction Inbound `
         -Action Allow `
         -Program $dockerExe `
         -Profile Any `
         -RemoteAddress $wslSubnets | Out-Null
-    Write-Host "[OK] Erstellt: KI-Setup: Allow Docker Backend (WSL2 Internal)" -ForegroundColor Green
+    Write-Host "[OK] Created: AI-Stack: Allow Docker Backend (WSL2 Internal)" -ForegroundColor Green
 }
 
-# 5. Host-KI-Backends: Ollama (11434), ComfyUI (8188) & LlamaServer (8085) - strikt nur Loopback + WSL2/Docker erlauben
-#    Physische Adapter (LAN & WLAN -> blockiert auch 172.16/12 Gast-WLANs!) & VPNs (Tailscale 100.64/10, WireGuard 10/8, LAN 192.168.178/24) blockieren!
-$blockedNonDockerRanges = @(
-    '0.0.0.0-126.255.255.255',
-    '128.0.0.0-172.15.255.255',
-    '172.32.0.0-192.168.64.255',
-    '192.168.66.0-192.168.111.255',
-    '192.168.128.0-255.255.255.255'
-)
+# 5. Host backends (Ollama 11434, ComfyUI 8188, llama-server 8085): loopback and WSL2 only.
+#    Compute the inverse block ranges dynamically from $wslSubnets so dynamic vEthernet subnets are never blocked.
+$blockedNonDockerRanges = Get-InverseIpv4Ranges $wslSubnets
+$blockedNonLoopbackIpv6 = '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'
 
 foreach ($svc in @(
     @{ Name = 'Ollama';      Port = 11434 },
@@ -64,7 +134,7 @@ foreach ($svc in @(
 )) {
     foreach ($proto in @('TCP', 'UDP')) {
         New-NetFirewallRule `
-            -DisplayName "KI-Setup: Block $($svc.Name) $($svc.Port) (Physical $proto)" `
+            -DisplayName "AI-Stack: Block $($svc.Name) $($svc.Port) (Physical $proto)" `
             -Direction Inbound `
             -Action Block `
             -Protocol $proto `
@@ -73,17 +143,26 @@ foreach ($svc in @(
             -InterfaceType Wired, Wireless | Out-Null
 
         New-NetFirewallRule `
-            -DisplayName "KI-Setup: Block $($svc.Name) $($svc.Port) (Non-Docker/VPN $proto)" `
+            -DisplayName "AI-Stack: Block $($svc.Name) $($svc.Port) (Non-Docker/VPN $proto)" `
             -Direction Inbound `
             -Action Block `
             -Protocol $proto `
             -LocalPort $svc.Port `
             -Profile Any `
             -RemoteAddress $blockedNonDockerRanges | Out-Null
+
+        New-NetFirewallRule `
+            -DisplayName "AI-Stack: Block $($svc.Name) $($svc.Port) (Non-Loopback IPv6 $proto)" `
+            -Direction Inbound `
+            -Action Block `
+            -Protocol $proto `
+            -LocalPort $svc.Port `
+            -Profile Any `
+            -RemoteAddress $blockedNonLoopbackIpv6 | Out-Null
     }
 
     New-NetFirewallRule `
-        -DisplayName "KI-Setup: Allow $($svc.Name) $($svc.Port) (WSL2/Docker)" `
+        -DisplayName "AI-Stack: Allow $($svc.Name) $($svc.Port) (WSL2/Docker)" `
         -Direction Inbound `
         -Action Allow `
         -Protocol TCP `
@@ -91,24 +170,25 @@ foreach ($svc in @(
         -Profile Any `
         -RemoteAddress $wslSubnets | Out-Null
 
-    Write-Host "[OK] Abgesichert: $($svc.Name) Port $($svc.Port) (WSL2/Docker reboot-fest, LAN, WLAN & Tailscale/VPN blockiert)" -ForegroundColor Green
+    Write-Host "[OK] Restricted $($svc.Name) port $($svc.Port) to loopback and WSL2 subnets (IPv6 non-loopback blocked)" -ForegroundColor Green
 }
 
-# 6. Open WebUI via Caddy HTTPS & HTTP/3 QUIC (Port 3000 TCP + UDP):
-#    Strikt nur physisches Heimnetz 192.168.1.0/24 im Private-Profil (blockiert Tailscale, Public & Domain)
+# 6. Caddy HTTPS/HTTP3 entry point (port 3000 TCP + UDP): Private profile and $LanSubnet only.
+$blockedNonLanRanges = Get-InverseIpv4Ranges @($LanSubnet)
+$lanInterfaces = if ($AllowAllPrivateInterfaces) { 'Any' } else { @('Wired', 'Wireless') }
 foreach ($proto in @('TCP', 'UDP')) {
     New-NetFirewallRule `
-        -DisplayName "KI-Setup: Allow Open WebUI 3000 (Home-LAN Private $proto)" `
+        -DisplayName "AI-Stack: Allow Open WebUI 3000 (LAN Private $proto)" `
         -Direction Inbound `
         -Action Allow `
         -Protocol $proto `
         -LocalPort 3000 `
         -Profile Private `
-        -InterfaceType Wired, Wireless `
-        -RemoteAddress '192.168.1.0/24' | Out-Null
+        -InterfaceType $lanInterfaces `
+        -RemoteAddress $LanSubnet | Out-Null
 
     New-NetFirewallRule `
-        -DisplayName "KI-Setup: Block Open WebUI 3000 (Public & Domain $proto)" `
+        -DisplayName "AI-Stack: Block Open WebUI 3000 (Public & Domain $proto)" `
         -Direction Inbound `
         -Action Block `
         -Protocol $proto `
@@ -117,13 +197,22 @@ foreach ($proto in @('TCP', 'UDP')) {
         -RemoteAddress Any | Out-Null
 
     New-NetFirewallRule `
-        -DisplayName "KI-Setup: Block Open WebUI 3000 (Non-Home-LAN/VPN $proto)" `
+        -DisplayName "AI-Stack: Block Open WebUI 3000 (Non-LAN/VPN $proto)" `
         -Direction Inbound `
         -Action Block `
         -Protocol $proto `
         -LocalPort 3000 `
         -Profile Private `
-        -RemoteAddress @('0.0.0.0-126.255.255.255', '128.0.0.0-192.168.0.255', '192.168.2.0-255.255.255.255') | Out-Null
+        -RemoteAddress $blockedNonLanRanges | Out-Null
+
+    New-NetFirewallRule `
+        -DisplayName "AI-Stack: Block Open WebUI 3000 (Non-Loopback IPv6 $proto)" `
+        -Direction Inbound `
+        -Action Block `
+        -Protocol $proto `
+        -LocalPort 3000 `
+        -Profile Any `
+        -RemoteAddress $blockedNonLoopbackIpv6 | Out-Null
 }
 
-Write-Host "[OK] Firewall-Haertung v3.4 erfolgreich angewendet (uv-Python & llama-server geschlossen, WSL2 reboot-fest, LAN/WLAN/Tailscale auf 11434, 8188 & 8085 blockiert)!" -ForegroundColor Green
+Write-Host "[OK] Firewall rules applied (port 3000 -> $LanSubnet, ports 11434/8188/8085 -> WSL2 only, non-loopback IPv6 blocked)." -ForegroundColor Green

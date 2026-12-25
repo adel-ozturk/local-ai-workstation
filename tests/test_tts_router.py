@@ -1,0 +1,169 @@
+import concurrent.futures
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+from conftest import load_project_module
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def tts_mod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("PIPER_MODELS_DIR", str(tmp_path))
+    mod = load_project_module("tts_router_app_test", "docker/tts-router/app.py")
+    mod.MODELS_DIR = tmp_path
+    return mod
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Das ist eine schöne Übersicht mit Größe.", "de"),
+        ("Hello, can you help me check this file today?", "en"),
+        ("Merhaba, bugün nasılsın? Çok güzel görünüyor.", "tr"),
+        ("Güzel günler", "tr"),
+        ("Okay", "de"),
+    ],
+)
+def test_detect_language(tts_mod, text: str, expected: str):
+    assert tts_mod.detect_language(text) == expected
+
+
+def test_resolve_target_explicit_aliases_and_auto(tts_mod):
+    assert tts_mod.resolve_target("ramona", "anything") == ("piper", "de_DE-ramona-low.onnx", "ramona", "de")
+    assert tts_mod.resolve_target("de_male", "anything") == ("piper", "de_DE-thorsten-high.onnx", "thorsten", "de")
+    assert tts_mod.resolve_target("af_heart", "anything")[0] == "speaches"
+    assert tts_mod.resolve_target("auto_male", "This is an English sentence.")[2] == "am_adam"
+    assert tts_mod.resolve_target("auto_hq", "Das ist ein deutscher Satz.")[2] == "lila"
+    assert tts_mod.resolve_target("auto", "Merhaba dünya nasılsın?")[2] == "antalia"
+
+    # When amy.onnx is absent, auto EN falls back to Kokoro via Speaches.
+    assert tts_mod.resolve_target("auto", "Hello world, this is a test.")[0] == "speaches"
+
+    # When amy.onnx exists locally, auto EN routes to Piper.
+    (tts_mod.MODELS_DIR / "en_US-amy-medium.onnx").write_bytes(b"stub")
+    tts_mod._MODEL_PRESENCE_CACHE.clear()
+    assert tts_mod.resolve_target("auto", "Hello world, this is a test.")[2] == "amy"
+
+
+def test_endpoints_and_validation(tts_mod, monkeypatch: pytest.MonkeyPatch):
+    client = TestClient(tts_mod.app)
+
+    assert client.get("/health").json()["status"] == "ok"
+    assert len(client.get("/v1/audio/voices").json()["voices"]) == 17
+    assert len(client.get("/v1/models").json()["data"]) == 3
+
+    blank = client.post("/v1/audio/speech", json={"input": "   "})
+    assert blank.status_code == 400
+
+    bad_speed_low = client.post("/v1/audio/speech", json={"input": "Hello", "speed": 0.3})
+    assert bad_speed_low.status_code == 422
+
+    bad_speed_high = client.post("/v1/audio/speech", json={"input": "Hello", "speed": 3.0})
+    assert bad_speed_high.status_code == 422
+
+    too_long = client.post("/v1/audio/speech", json={"input": "x" * 10_001})
+    assert too_long.status_code == 422
+
+    bad_format = client.post("/v1/audio/speech", json={"input": "Hello", "response_format": "ogg"})
+    assert bad_format.status_code == 422
+
+    # Mocked Piper path.
+    monkeypatch.setattr(tts_mod, "_synthesize_piper_sync", lambda *args: (b"FAKE_WAV", "audio/wav"))
+    piper_resp = client.post(
+        "/v1/audio/speech",
+        json={"input": "Hallo Welt", "voice": "ramona", "response_format": "wav"},
+    )
+    assert piper_resp.status_code == 200
+    assert piper_resp.content == b"FAKE_WAV"
+    assert piper_resp.headers["x-tts-routed-backend"] == "piper-local"
+    assert piper_resp.headers["x-tts-routed-voice"] == "ramona"
+
+    # Piper error should not echo internal paths.
+    def fail_piper(*args):
+        raise RuntimeError("/secret/internal/path/model.onnx failed")
+
+    monkeypatch.setattr(tts_mod, "_synthesize_piper_sync", fail_piper)
+    err_resp = client.post("/v1/audio/speech", json={"input": "Hallo", "voice": "ramona"})
+    assert err_resp.status_code == 500
+    assert "/secret/internal" not in err_resp.text
+
+    # Mocked Speaches forwarding path.
+    class FakeAsyncClient:
+        async def post(self, url, json):
+            return httpx.Response(
+                200,
+                content=b"FAKE_MP3",
+                headers={"content-type": "audio/mpeg"},
+            )
+
+    tts_mod.app.state.http_client = FakeAsyncClient()
+    sp_resp = client.post(
+        "/v1/audio/speech",
+        json={"input": "Hello there", "voice": "af_heart", "response_format": "mp3"},
+    )
+    assert sp_resp.status_code == 200
+    assert sp_resp.content == b"FAKE_MP3"
+    assert sp_resp.headers["x-tts-routed-backend"] == "speaches"
+    assert sp_resp.headers["x-tts-routed-voice"] == "af_heart"
+
+    # Upstream network errors map to 502 / 504 cleanly.
+    class ConnectFailClient:
+        async def post(self, url, json):
+            raise httpx.ConnectError("connection refused")
+
+    tts_mod.app.state.http_client = ConnectFailClient()
+    assert client.post("/v1/audio/speech", json={"input": "Hello", "voice": "af_heart"}).status_code == 502
+
+    class TimeoutClient:
+        async def post(self, url, json):
+            raise httpx.ReadTimeout("timed out")
+
+    tts_mod.app.state.http_client = TimeoutClient()
+    assert client.post("/v1/audio/speech", json={"input": "Hello", "voice": "af_heart"}).status_code == 504
+
+    class UpstreamErrorClient:
+        async def post(self, url, json):
+            return httpx.Response(500, text="internal traceback /home/ubuntu/secret")
+
+    tts_mod.app.state.http_client = UpstreamErrorClient()
+    up_err = client.post("/v1/audio/speech", json={"input": "Hello", "voice": "af_heart"})
+    assert up_err.status_code == 500
+    assert "/home/ubuntu/secret" not in up_err.text
+
+
+def test_synthesize_piper_sync_serializes_concurrent_calls(tts_mod, monkeypatch: pytest.MonkeyPatch):
+    active = 0
+    max_concurrent = 0
+    counter_lock = threading.Lock()
+
+    class SlowFakeVoice:
+        config = None
+
+        def synthesize_wav(self, text, wav_file, **kwargs):
+            nonlocal active, max_concurrent
+            with counter_lock:
+                active += 1
+                max_concurrent = max(max_concurrent, active)
+            time.sleep(0.05)
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(22050)
+            wav_file.writeframes(b"\x00\x00" * 10)
+            with counter_lock:
+                active -= 1
+
+    monkeypatch.setattr(tts_mod, "_get_piper_voice", lambda _model: SlowFakeVoice())
+    monkeypatch.setattr(tts_mod, "_encode_wav_bytes", lambda wav_bytes, fmt: (wav_bytes, "audio/wav"))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [
+            pool.submit(tts_mod._synthesize_piper_sync, "ramona.onnx", "one", 1.0, "wav"),
+            pool.submit(tts_mod._synthesize_piper_sync, "ramona.onnx", "two", 1.0, "wav"),
+        ]
+        results = [f.result() for f in futs]
+
+    assert len(results) == 2
+    assert max_concurrent == 1

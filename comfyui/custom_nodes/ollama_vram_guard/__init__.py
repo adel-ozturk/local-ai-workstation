@@ -7,15 +7,14 @@ import time
 import urllib.error
 import urllib.request
 
-from aiohttp import web
-import torch
 import comfy.model_management as mm
+import torch
+from aiohttp import web
 from server import PromptServer
 
 logger = logging.getLogger("ollama_vram_guard")
 OLLAMA_URL = os.environ.get("OLLAMA_VRAM_GUARD_URL", "http://127.0.0.1:11434").rstrip("/")
 LLAMA_SERVER_URL = os.environ.get("LLAMA_SERVER_VRAM_GUARD_URL", "http://127.0.0.1:8085").rstrip("/")
-LLAMA_SERVER_KEY = os.environ.get("LLAMA_SERVER_API_KEY", "local-llama-key")
 
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _LAST_CLEANUP_TS = 0.0
@@ -32,8 +31,10 @@ def _http_json(url: str, payload: dict | None = None, timeout: float = 5.0, bear
             body = resp.read().decode("utf-8", errors="replace")
             return resp.status, (json.loads(body) if body.strip() else {})
     except urllib.error.HTTPError as e:
+        logger.debug("HTTP %s from %s", e.code, url)
         return e.code, {}
-    except Exception:
+    except Exception as e:
+        logger.debug("Request failed for %s: %s", url, e)
         return 0, {}
 
 
@@ -49,11 +50,12 @@ def unload_all_ollama_models(ollama_url: str = OLLAMA_URL) -> list[str]:
         name = entry.get("model") or entry.get("name")
         if not name:
             continue
-        # Try standard LLM unload first; fall back to /api/embed for embedding-only models like bge-m3
+        # Try standard LLM unload first; fall back to /api/embed for embedding-only models like bge-m3.
         code, _ = _http_json(f"{ollama_url}/api/generate", {"model": name, "keep_alive": 0}, timeout=8.0)
-        if code != 200:
-            _http_json(f"{ollama_url}/api/embed", {"model": name, "input": "", "keep_alive": 0}, timeout=8.0)
-        unloaded.append(name)
+        if not (200 <= code < 300):
+            code, _ = _http_json(f"{ollama_url}/api/embed", {"model": name, "input": "", "keep_alive": 0}, timeout=8.0)
+        if 200 <= code < 300:
+            unloaded.append(name)
 
     if unloaded:
         for _ in range(16):
@@ -67,9 +69,20 @@ def unload_all_ollama_models(ollama_url: str = OLLAMA_URL) -> list[str]:
     return unloaded
 
 
-def unload_all_llama_server_models(llama_url: str = LLAMA_SERVER_URL, api_key: str = LLAMA_SERVER_KEY) -> list[str]:
+def unload_all_llama_server_models(llama_url: str = LLAMA_SERVER_URL, api_key: str | None = None) -> list[str]:
     """Evicts every model currently loaded in llama-server Router Mode (/models -> /models/unload)."""
-    status, data = _http_json(f"{llama_url}/models", timeout=2.0, bearer_token=api_key)
+    raw_key = api_key if api_key is not None else os.environ.get("LLAMA_SERVER_API_KEY", "")
+    token = raw_key.strip() or None
+    if token is None:
+        logger.debug("LLAMA_SERVER_API_KEY is empty; querying llama-server without Authorization header")
+    status, data = _http_json(f"{llama_url}/models", timeout=2.0, bearer_token=token)
+    if status in (401, 403):
+        logger.warning(
+            "llama-server returned HTTP %s on %s/models (set LLAMA_SERVER_API_KEY before launching ComfyUI)",
+            status,
+            llama_url,
+        )
+        return []
     if status != 200:
         return []
 
@@ -80,14 +93,15 @@ def unload_all_llama_server_models(llama_url: str = LLAMA_SERVER_URL, api_key: s
         state = (entry.get("status") or {}).get("value") if isinstance(entry.get("status"), dict) else entry.get("status")
         if not model_id or state not in ("loaded", "loading"):
             continue
-        code, _ = _http_json(f"{llama_url}/models/unload", {"model": model_id}, timeout=8.0, bearer_token=api_key)
-        if code != 200:
-            _http_json(f"{llama_url}/models/unload", {"model_name": model_id}, timeout=8.0, bearer_token=api_key)
-        unloaded.append(model_id)
+        code, _ = _http_json(f"{llama_url}/models/unload", {"model": model_id}, timeout=8.0, bearer_token=token)
+        if not (200 <= code < 300):
+            code, _ = _http_json(f"{llama_url}/models/unload", {"model_name": model_id}, timeout=8.0, bearer_token=token)
+        if 200 <= code < 300:
+            unloaded.append(model_id)
 
     if unloaded:
         for _ in range(20):
-            st, check = _http_json(f"{llama_url}/models", timeout=1.5, bearer_token=api_key)
+            st, check = _http_json(f"{llama_url}/models", timeout=1.5, bearer_token=token)
             if st == 200 and isinstance(check, dict):
                 still_loaded = [
                     e.get("id") for e in (check.get("data") or [])
@@ -106,8 +120,8 @@ def free_comfy_vram(reason: str = "node") -> float:
     """Releases all ComfyUI cached models and CUDA memory back to the OS/Ollama."""
     global _LAST_CLEANUP_TS
     now = time.monotonic()
-    # Avoid duplicate full GC sweep if FreeComfyVRAM node already freed memory < 1.5s ago
-    if reason != "node" and (now - _LAST_CLEANUP_TS) < 1.5:
+    # Avoid duplicate full GC sweep if FreeComfyVRAM node already freed memory < 1.5s ago.
+    if reason == "queue_empty_failsafe" and (now - _LAST_CLEANUP_TS) < 1.5:
         if torch.cuda.is_available():
             return torch.cuda.mem_get_info()[0] / (1024 * 1024)
         return 0.0
@@ -125,17 +139,16 @@ def free_comfy_vram(reason: str = "node") -> float:
     return 0.0
 
 
-def _on_prompt_unload_ollama(json_data):
-    """PromptServer hook: executes BEFORE ComfyUI queues/evaluates any node."""
+def _evict_llm_backends() -> None:
+    """Evict resident Ollama and llama-server models on the prompt_worker thread (off aiohttp loop)."""
     try:
         unload_all_ollama_models(OLLAMA_URL)
     except Exception as exc:
-        logger.warning("Ollama pre-prompt unload failed (non-fatal): %s", exc)
+        logger.warning("Ollama pre-execution unload failed (non-fatal): %s", exc)
     try:
         unload_all_llama_server_models(LLAMA_SERVER_URL)
     except Exception as exc:
-        logger.warning("llama-server pre-prompt unload failed (non-fatal): %s", exc)
-    return json_data
+        logger.warning("llama-server pre-execution unload failed (non-fatal): %s", exc)
 
 
 def _install_server_hooks():
@@ -143,12 +156,23 @@ def _install_server_hooks():
     if srv is None:
         return
 
-    # 1. Pre-prompt eviction of Ollama models
-    srv.add_on_prompt_handler(_on_prompt_unload_ollama)
-    print(f"[OllamaVRAMGuard] Registered automatic pre-prompt Ollama VRAM eviction hook ({OLLAMA_URL})", flush=True)
-
-    # 2. Fail-safe post-task cleanup: guarantees VRAM release even on workflow error, OOM, or user cancel!
+    # 1. Pre-execution LLM eviction + fail-safe post-task cleanup on PromptQueue (background worker thread).
     pq = getattr(srv, "prompt_queue", None)
+    if pq is not None and not getattr(pq, "_vram_guard_get_wrapped", False):
+        orig_get = pq.get
+
+        @functools.wraps(orig_get)
+        def _wrapped_get(*args, **kwargs):
+            queue_item = orig_get(*args, **kwargs)
+            if queue_item is not None:
+                _evict_llm_backends()
+            return queue_item
+
+        pq.get = _wrapped_get
+        pq._vram_guard_get_wrapped = True
+        print(f"[OllamaVRAMGuard] Registered worker-thread LLM eviction hook on PromptQueue.get ({OLLAMA_URL})", flush=True)
+
+    # 2. Fail-safe post-task cleanup: releases VRAM even on workflow error, OOM, or user cancel.
     if pq is not None and not getattr(pq, "_vram_guard_wrapped", False):
         orig_task_done = pq.task_done
 
@@ -168,7 +192,7 @@ def _install_server_hooks():
         pq._vram_guard_wrapped = True
         print("[OllamaVRAMGuard] Registered fail-safe PromptQueue.task_done VRAM cleanup hook", flush=True)
 
-    # 3. Live status endpoint for bidirectional GPU arbitration / health monitoring
+    # 3. Live queue and CUDA VRAM status endpoint for health monitoring.
     try:
         @srv.routes.get("/vram_guard/status")
         async def _vram_guard_status(_request):
@@ -198,7 +222,7 @@ except Exception as exc:
 
 
 class FreeComfyVRAM:
-    """Place between VAEDecode and SaveImage/CreateVideo to guarantee immediate VRAM release right after decoding."""
+    """Place between VAEDecode and SaveImage/CreateVideo to release VRAM right after decoding."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -251,7 +275,7 @@ class UnloadOllamaVRAM:
 
 
 class FreeLatentVRAM:
-    """Place between dual-expert samplers (e.g. Wan 2.2 14B High-Noise -> Low-Noise) to release the first expert before loading the second."""
+    """Place between dual-expert samplers (e.g. Wan 2.2 High-Noise -> Low-Noise) to evict the first expert first."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -278,7 +302,7 @@ class FreeLatentVRAM:
 
 
 class ModelUsePyTorchAttention:
-    """Forces PyTorch SDPA on a specific model (prevents SageAttention NaNs on Qwen-Image-Edit while keeping global --use-sage-attention active for other models)."""
+    """Forces PyTorch SDPA on one model to avoid SageAttention NaNs while keeping --use-sage-attention active globally."""
 
     @classmethod
     def INPUT_TYPES(cls):

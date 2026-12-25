@@ -1,0 +1,166 @@
+import asyncio
+
+import pytest
+from conftest import load_project_module
+
+
+@pytest.fixture
+def arbitrator(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    mod = load_project_module("vram_arbitrator_test", "docker/filters/vram_arbitrator.py")
+    flt = mod.Filter()
+    flt.valves.llama_server_api_key = "test-key"
+    return flt
+
+
+def test_valves_default_empty_and_reads_env_at_runtime(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "runtime-env-key")
+    mod = load_project_module("vram_arbitrator_env_test", "docker/filters/vram_arbitrator.py")
+    flt = mod.Filter()
+    assert flt.valves.llama_server_api_key == ""
+
+    seen_bearers: list[str | None] = []
+
+    def fake_http(url, payload=None, timeout=3.0, bearer=None):
+        seen_bearers.append(bearer)
+        if url.endswith("/models"):
+            return 200, {"data": [{"id": "qwen4-35b-a3b", "status": {"value": "unloaded"}}]}
+        if url.endswith("/api/ps"):
+            return 200, {"models": []}
+        return 200, {}
+
+    monkeypatch.setattr(flt, "_http_json", fake_http)
+    flt._arbitrate_sync("qwen4-35b-a3b")
+    assert "runtime-env-key" in seen_bearers
+
+
+def test_switch_to_llama_evicts_llm_but_keeps_embedding(arbitrator, monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[str, dict | None]] = []
+    ps_checks = 0
+
+    def fake_http(url, payload=None, timeout=3.0, bearer=None):
+        nonlocal ps_checks
+        calls.append((url, payload))
+        if url.endswith("/models"):
+            return 200, {"data": [{"id": "qwen4-35b-a3b", "status": {"value": "unloaded"}}]}
+        if url.endswith("/api/ps"):
+            ps_checks += 1
+            if ps_checks == 1:
+                return 200, {"models": [{"name": "gemma4:12b"}, {"name": "bge-m3:latest"}]}
+            return 200, {"models": [{"name": "bge-m3:latest"}]}
+        if url.endswith("/api/generate"):
+            return 200, {}
+        return 0, {}
+
+    monkeypatch.setattr(arbitrator, "_http_json", fake_http)
+    body = asyncio.run(arbitrator.inlet({"model": "qwen4-35b-a3b"}))
+    assert body == {"model": "qwen4-35b-a3b"}
+
+    evicted = [payload["model"] for url, payload in calls if url.endswith("/api/generate") and payload]
+    assert evicted == ["gemma4:12b"]
+
+
+def test_custom_preset_backed_by_llama_model_routes_to_llama(arbitrator, monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[str, dict | None]] = []
+
+    def fake_http(url, payload=None, timeout=3.0, bearer=None):
+        calls.append((url, payload))
+        if url.endswith("/models"):
+            return 200, {"data": [{"id": "qwen4-35b-a3b", "status": {"value": "loaded"}}]}
+        if url.endswith("/api/ps"):
+            return 200, {"models": [{"name": "gemma4:12b"}]}
+        if url.endswith("/api/generate"):
+            return 200, {}
+        return 0, {}
+
+    monkeypatch.setattr(arbitrator, "_http_json", fake_http)
+    model_meta = {"id": "coding-assistant", "owned_by": "openai", "info": {"base_model_id": "qwen4-35b-a3b"}}
+    body = asyncio.run(arbitrator.inlet({"model": "coding-assistant"}, __model__=model_meta))
+    assert body == {"model": "coding-assistant"}
+
+    # Must evict Ollama, NOT unload qwen4-35b-a3b.
+    assert any(url.endswith("/api/generate") and payload == {"model": "gemma4:12b", "keep_alive": 0} for url, payload in calls)
+    assert not any(url.endswith("/models/unload") for url, _ in calls)
+
+
+def test_switch_to_llama_evicts_embedding_when_disabled(arbitrator, monkeypatch: pytest.MonkeyPatch):
+    arbitrator.valves.preserve_embedding_models = False
+    evicted: list[str] = []
+
+    def fake_http(url, payload=None, timeout=3.0, bearer=None):
+        if url.endswith("/models"):
+            return 200, {"data": [{"id": "qwen4-35b-a3b", "status": {"value": "unloaded"}}]}
+        if url.endswith("/api/ps"):
+            return 200, {"models": [] if evicted else [{"name": "bge-m3:latest"}]}
+        if url.endswith("/api/generate"):
+            evicted.append(payload["model"])
+            return 200, {}
+        return 0, {}
+
+    monkeypatch.setattr(arbitrator, "_http_json", fake_http)
+    arbitrator._arbitrate_sync("qwen4-35b-a3b")
+    assert evicted == ["bge-m3:latest"]
+
+
+def test_switch_to_ollama_unloads_llama_model(arbitrator, monkeypatch: pytest.MonkeyPatch):
+    unloads: list[dict] = []
+    checks = 0
+
+    def fake_http(url, payload=None, timeout=3.0, bearer=None):
+        nonlocal checks
+        if url.endswith("/models"):
+            checks += 1
+            state = "loaded" if checks == 1 else "unloaded"
+            return 200, {"data": [{"id": "qwen4-35b-a3b", "status": {"value": state}}]}
+        if url.endswith("/models/unload"):
+            unloads.append(payload)
+            return 200, {}
+        return 0, {}
+
+    monkeypatch.setattr(arbitrator, "_http_json", fake_http)
+    arbitrator._arbitrate_sync("gemma4:12b")
+    assert unloads == [{"model": "qwen4-35b-a3b"}]
+
+
+def test_failed_unload_does_not_poll(arbitrator, monkeypatch: pytest.MonkeyPatch):
+    models_calls = 0
+
+    def fake_http(url, payload=None, timeout=3.0, bearer=None):
+        nonlocal models_calls
+        if url.endswith("/models"):
+            models_calls += 1
+            return 200, {"data": [{"id": "qwen4-35b-a3b", "status": {"value": "loaded"}}]}
+        if url.endswith("/models/unload"):
+            return 500, {}
+        return 0, {}
+
+    monkeypatch.setattr(arbitrator, "_http_json", fake_http)
+    arbitrator._arbitrate_sync("gemma4:12b")
+    assert models_calls == 1
+
+
+def test_unreachable_backend_is_non_fatal(arbitrator, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(arbitrator, "_http_json", lambda *args, **kwargs: (0, {}))
+    result = asyncio.run(arbitrator.inlet({"model": "gemma4:12b"}))
+    assert result == {"model": "gemma4:12b"}
+
+
+def test_empty_api_key_skips_llama_arbitration(arbitrator, monkeypatch: pytest.MonkeyPatch):
+    arbitrator.valves.llama_server_api_key = ""
+    called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        return 0, {}
+
+    monkeypatch.setattr(arbitrator, "_http_json", fail_if_called)
+    arbitrator._arbitrate_sync("qwen4-35b-a3b")
+    assert called is False
+
+
+def test_llama_server_401_logs_warning(arbitrator, monkeypatch: pytest.MonkeyPatch, caplog):
+    monkeypatch.setattr(arbitrator, "_http_json", lambda *args, **kwargs: (401, {}))
+    with caplog.at_level("WARNING"):
+        arbitrator._arbitrate_sync("qwen4-35b-a3b")
+    assert any("HTTP 401" in rec.message for rec in caplog.records)

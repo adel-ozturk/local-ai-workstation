@@ -4,8 +4,8 @@ Everything needed to rebuild this setup from scratch on Windows 11 with a 12 GB 
 
 ## 1. Host prerequisites
 
-- Windows 11 with network profile set to **Private** and a static LAN IP on the router.
-- NVIDIA driver (`610.88`, CUDA `13.3`). In NVIDIA Control Panel set *CUDA – Sysmem Fallback Policy* to **Prefer No Sysmem Fallback** so models fail fast instead of silently crawling over system RAM.
+- Windows 11 with network profile set to Private and a static LAN IP on the router.
+- NVIDIA driver (`610.88`, CUDA `13.3`). In NVIDIA Control Panel set *CUDA – Sysmem Fallback Policy* to *Prefer No Sysmem Fallback* so models fail fast instead of silently crawling over system RAM.
 - WSL2 config at `C:\Users\<USER>\.wslconfig`:
 
 ```ini
@@ -19,11 +19,13 @@ autoMemoryReclaim=gradual
 
 ## 2. Ollama environment variables and models
 
-Set these in the Windows `User` environment scope, then restart Ollama:
+Set these in the Windows `User` environment scope (replace `<AI_ROOT>` with your install directory), then restart Ollama:
 
 ```powershell
+$Root = "<AI_ROOT>"
 $vars = @{
-  OLLAMA_MODELS            = "D:\AI\ollama\models"
+  OLLAMA_HOST              = "0.0.0.0:11434"
+  OLLAMA_MODELS            = "$Root\ollama\models"
   OLLAMA_FLASH_ATTENTION   = "1"
   OLLAMA_KV_CACHE_TYPE     = "q8_0"
   OLLAMA_GPU_OVERHEAD      = "268435456"
@@ -38,43 +40,44 @@ foreach ($k in $vars.Keys) {
 }
 ```
 
-Pull the base models and build the custom Modelfiles from `ollama/`:
+Pull the active base models and build the custom Modelfiles from `ollama/`:
 
 ```powershell
 ollama pull gemma4:12b
 ollama pull gemma4:e4b
-ollama pull gemma4:26b
 ollama pull qwen3.5:9b
-ollama pull qwen3:14b
 ollama pull bge-m3:latest
 
 ollama create gemma4-voice:e4b -f ollama\Modelfile.gemma4-voice-e4b
 ollama create qwen3.5:9b-64k -f ollama\Modelfile.qwen35-64k
-ollama create qwen3:14b-8k -f ollama\Modelfile.qwen3-14b-8k
 ```
 
 ## 3. `llama-server` router mode
 
-Download `llama.cpp` Windows CUDA build (`b13638`) into `D:\AI\llama-server\`, copy `llama-server/presets.ini.example` to `presets.ini`, and point it at the `Qwen4-35B-A3B` `UD-IQ4_XS` GGUF and `mmproj-F16.gguf` files. `Start-LlamaServer.ps1` launches it on port `8085` with `--models-max 1` and a 300-second idle sleep (`0 MiB` VRAM when idle).
+Download `llama.cpp` Windows CUDA build (`b13638`) into `llama-server\`, copy `llama-server/presets.ini.example` to `presets.ini`, and point it at the `Qwen4-35B-A3B` `UD-IQ4_XS` GGUF and `mmproj-F16.gguf` files. `Start-LlamaServer.ps1` resolves its directory via `scripts/Common.psm1`, reads the API key from `-ApiKey` or `$env:LLAMA_SERVER_API_KEY`, passes it via the `LLAMA_API_KEY` environment variable (never on the command line), and launches port `8085` with `--models-max 1` and a 300-second idle sleep (`0 MiB` VRAM when idle).
 
 ## 4. Native ComfyUI + SageAttention
 
 Pinned commits and Python packages:
 
 ```powershell
-git clone https://github.com/comfyanonymous/ComfyUI.git D:\AI\ComfyUI
-git -C D:\AI\ComfyUI checkout 08915eed4d82ef3503c78de6613f2e82faa5a8c0
-git clone https://github.com/city96/ComfyUI-GGUF.git D:\AI\ComfyUI\custom_nodes\ComfyUI-GGUF
-git -C D:\AI\ComfyUI\custom_nodes\ComfyUI-GGUF checkout 6ea2651e7df66d7585f6ffee804b20e92fb38b8a
+$Root = "<AI_ROOT>"
+git clone https://github.com/comfyanonymous/ComfyUI.git "$Root\ComfyUI"
+git -C "$Root\ComfyUI" checkout 08915eed4d82ef3503c78de6613f2e82faa5a8c0
+git clone https://github.com/city96/ComfyUI-GGUF.git "$Root\ComfyUI\custom_nodes\ComfyUI-GGUF"
+git -C "$Root\ComfyUI\custom_nodes\ComfyUI-GGUF" checkout 6ea2651e7df66d7585f6ffee804b20e92fb38b8a
+git clone https://github.com/kijai/ComfyUI-MMAudio.git "$Root\ComfyUI\custom_nodes\ComfyUI-MMAudio"
+git -C "$Root\ComfyUI\custom_nodes\ComfyUI-MMAudio" checkout 8eaeb72edc3aaf2059b57f2d96a1f6f689f19ae2
 
-uv venv --python 3.12 D:\AI\ComfyUI\.venv
-uv pip install --python D:\AI\ComfyUI\.venv\Scripts\python.exe --index-url https://download.pytorch.org/whl/cu130 torch==2.14.1 torchvision==0.29.1 torchaudio==2.11.0
-uv pip install --python D:\AI\ComfyUI\.venv\Scripts\python.exe -r D:\AI\ComfyUI\requirements.txt
-uv pip install --python D:\AI\ComfyUI\.venv\Scripts\python.exe -r D:\AI\ComfyUI\custom_nodes\ComfyUI-GGUF\requirements.txt
-uv pip install --python D:\AI\ComfyUI\.venv\Scripts\python.exe triton-windows==3.9.0.post30 sageattention==1.0.6
+uv venv --python 3.12 "$Root\ComfyUI\.venv"
+uv pip install --python "$Root\ComfyUI\.venv\Scripts\python.exe" --index-url https://download.pytorch.org/whl/cu130 torch==2.14.1 torchvision==0.29.1 torchaudio==2.11.0
+uv pip install --python "$Root\ComfyUI\.venv\Scripts\python.exe" -r "$Root\ComfyUI\requirements.txt"
+uv pip install --python "$Root\ComfyUI\.venv\Scripts\python.exe" -r "$Root\ComfyUI\custom_nodes\ComfyUI-GGUF\requirements.txt"
+uv pip install --python "$Root\ComfyUI\.venv\Scripts\python.exe" -r "$Root\ComfyUI\custom_nodes\ComfyUI-MMAudio\requirements.txt"
+uv pip install --python "$Root\ComfyUI\.venv\Scripts\python.exe" triton-windows==3.9.0.post30 sageattention==1.0.6
 ```
 
-Install `ComfyUI-MMAudio` in `custom_nodes/`, copy `comfyui/custom_nodes/ollama_vram_guard/__init__.py` and the 4 workflow JSONs from `comfyui/workflows/`, and place the model weights under `D:\AI\ComfyUI\models\`:
+Copy `comfyui/custom_nodes/ollama_vram_guard/__init__.py` and the 4 workflow JSONs from `comfyui/workflows/`, and place the model weights under `ComfyUI\models\`:
 
 | Pipeline | Relative path under `ComfyUI\models\` | Size |
 | :--- | :--- | ---: |
@@ -91,18 +94,30 @@ Install `ComfyUI-MMAudio` in `custom_nodes/`, copy `comfyui/custom_nodes/ollama_
 | `Wan 2.2 14B MoE` | `loras\wan2.2_t2v_lightx2v_4steps_lora_v1.1_{high,low}_noise.safetensors` | `2x 1.14 GB` |
 | `Wan 2.2 14B MoE` | `text_encoders\umt5_xxl_fp8_e4m3fn_scaled.safetensors` | `6.27 GB` |
 | `Wan 2.2 14B MoE` | `vae\wan_2.1_vae.safetensors` | `0.24 GB` |
-| `MMAudio 44k v2` | `mmaudio\{mmaudio_large_44k_v2,synchformer,vae_44k,DFN5B-CLIP,bigvgan_generator.pt}` | `~5.22 GB` |
+| `MMAudio 44k v2` | `mmaudio\mmaudio_large_44k_v2_fp16.safetensors` | `1.92 GB` |
+| `MMAudio 44k v2` | `mmaudio\apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors` | `1.84 GB` |
+| `MMAudio 44k v2` | `mmaudio\mmaudio_vae_44k_fp16.safetensors` | `0.57 GB` |
+| `MMAudio 44k v2` | `mmaudio\mmaudio_synchformer_fp16.safetensors` | `0.44 GB` |
+| `MMAudio 44k v2` | `mmaudio\nvidia\bigvgan_v2_44khz_128band_512x\{bigvgan_generator.pt, config.json}` | `0.46 GB` |
 
 ## 5. Docker stack, secrets, and offline caches
+
+Compose uses relative volume paths (`./data`, `./filters`, `${COMFYUI_WORKFLOWS_DIR:-../comfyui/workflows}`, `${WORKSPACE_DIR:-../workspace}`), so it runs cleanly from either the repo clone (`docker/`) or the local layout (`open-webui/`). Optional overrides (`COMFYUI_WORKFLOWS_DIR`, `WORKSPACE_DIR`, `CORS_ALLOW_ORIGIN`) can be placed in `.env`.
 
 Generate random local secrets (never commit `.env`, `Caddyfile`, `searxng/settings.yml`, or `caddy/data/`):
 
 ```powershell
 $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 function New-Hex([int]$n){ $b = New-Object byte[] $n; $rng.GetBytes($b); ([BitConverter]::ToString($b) -replace '-','').ToLower() }
-"WEBUI_SECRET_KEY=$(New-Hex 16)`nJUPYTER_TOKEN=$(New-Hex 24)" | Set-Content D:\AI\open-webui\.env -Encoding ASCII
+@"
+WEBUI_SECRET_KEY=$(New-Hex 16)
+JUPYTER_TOKEN=$(New-Hex 24)
+LLAMA_SERVER_API_KEY=$(New-Hex 24)
+"@ | Set-Content docker\.env -Encoding ASCII
 Write-Host "SearXNG secret_key: $(New-Hex 32)"
 ```
+
+`WEBUI_SECRET_KEY`, `JUPYTER_TOKEN`, and `LLAMA_SERVER_API_KEY` are all required and fail fast if missing or left at `REPLACE_WITH_*` placeholders (in `docker-compose.yml`, `Start-AI-Stack.ps1`, `Start-LlamaServer.ps1`, `sync_webui_config.py`, and the Jupyter container entrypoint). `Start-AI-Stack.ps1` reads `.env` via `scripts/Common.psm1` and scopes secrets strictly per child process (`llama-server` and ComfyUI only receive `LLAMA_SERVER_API_KEY`, never `WEBUI_SECRET_KEY` or `JUPYTER_TOKEN`). Pass `-Rebuild` to `Start-AI-Stack.ps1` whenever you edit a Dockerfile so Docker rebuilds the local images.
 
 On the very first boot, temporarily set `HF_HUB_OFFLINE=0` and `TRANSFORMERS_OFFLINE=0` in `docker-compose.yml`, start the stack with `docker compose up -d --build`, and pull the CPU audio models:
 
@@ -111,18 +126,24 @@ docker exec open-webui-speaches speaches-cli model download Systran/faster-whisp
 docker exec open-webui-speaches speaches-cli model download speaches-ai/Kokoro-82M-v1.0-ONNX
 ```
 
-Put the 6 Piper ONNX voices (and their `.onnx.json` files) in `D:\AI\open-webui\tts-router\models\`: `de_DE-lila_hokuspokus-high`, `de_DE-ramona-low`, `de_DE-thorsten-high`, `en_US-amy-medium`, `tr_TR-antalia-medium`, `tr_TR-fettah-medium`.
+Put the 6 Piper ONNX voices (and their `.onnx.json` files) in `docker/tts-router/models/` (or `open-webui/tts-router/models/`): `de_DE-lila_hokuspokus-high`, `de_DE-ramona-low`, `de_DE-thorsten-high`, `en_US-amy-medium`, `tr_TR-antalia-medium`, `tr_TR-fettah-medium`.
 
-Create the first admin account at `https://localhost:3000`, run `docker exec open-webui python3 /app/sync_webui_config.py` so `BAAI/bge-reranker-v2-m3` caches locally, then set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` back on.
+Create the first admin account at `https://localhost:3000`, run `docker exec open-webui python3 /app/sync_webui_config.py` so `BAAI/bge-reranker-v2-m3` caches locally, then set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` back on. `Start-AI-Stack.ps1` waits for Open WebUI `/health` before running `sync_webui_config.py` on subsequent starts and prints any failure instead of silencing it.
 
 ## 6. Firewall and local root CA
 
-Run `scripts/harden_firewall.ps1` once as Administrator. It disables Windows' default `Query User` rules for `ollama.exe`, Docker Desktop, `uv` Python, and `llama-server.exe`, restricts `:11434`, `:8085`, and `:8188` to WSL2 subnets only, and limits `:3000` to your private LAN subnet.
+Run `scripts/harden_firewall.ps1` once as Administrator, passing your LAN subnet CIDR:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\harden_firewall.ps1 -LanSubnet 192.168.1.0/24
+```
+
+It disables Windows' default `Query User` rules for `ollama.exe`, Docker Desktop, `uv` Python, and `llama-server.exe`, restricts `:11434`, `:8085`, and `:8188` to loopback and WSL2 subnets only, limits `:3000` to `-LanSubnet` on the Private profile (computing the inverse IPv4 block ranges automatically), and blocks non-loopback IPv6 (`::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`) on all four ports.
 
 To avoid certificate warnings and unlock the microphone on mobile browsers, export Caddy's root CA and install it as a trusted root certificate on PC and phone:
 
 ```powershell
-Copy-Item D:\AI\open-webui\caddy\data\caddy\pki\authorities\local\root.crt D:\AI\open-webui\caddy-root-ca.crt -Force
+Copy-Item docker\caddy\data\caddy\pki\authorities\local\root.crt docker\caddy-root-ca.crt -Force
 ```
 
 ## 7. Quick sanity checks
@@ -143,4 +164,10 @@ ollama ps
 
 # Idle shutdown check after Stop-AI-Stack.ps1
 wsl --list --running; nvidia-smi
+
+# Unit tests and linter (no GPU or containers required)
+pip install -e ".[dev]"
+ruff check docker comfyui tests
+pytest -v
+pwsh -NoProfile -File tests/test_scripts.ps1
 ```

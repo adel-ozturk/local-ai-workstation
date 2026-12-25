@@ -8,7 +8,7 @@ https://localhost:3000, https://127.0.0.1:3000, https://192.168.1.100:3000, http
 	tls internal
 
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# Omit long-lived HSTS under tls internal so removing the local CA never locks LAN browsers.
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "SAMEORIGIN"
 		Referrer-Policy "strict-origin-when-cross-origin"

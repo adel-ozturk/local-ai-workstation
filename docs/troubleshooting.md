@@ -41,7 +41,7 @@ Usually one of three things:
 
 ## Ollama feels very slow (< 20 tok/s)
 
-Check `ollama ps` and `nvidia-smi`. Either `gemma4:26b` is loaded (expected ~39 tok/s because of DDR5 spill) or a game/browser/Wallpaper Engine is holding too much VRAM and forcing layers onto CPU. Switch to `gemma4:12b` or `qwen3.5:9b-64k` for full GPU speed.
+Check `ollama ps` and `nvidia-smi`. Usually a game, browser, or Wallpaper Engine is holding too much VRAM and forcing layers onto CPU. Switch to `gemma4:12b` or `qwen3.5:9b-64k` on Ollama for full GPU speed, or use `qwen4-35b-a3b` on `llama-server` for heavy reasoning.
 
 ## Large scanned PDFs time out during RAG upload
 

@@ -43,3 +43,4 @@ ollama/models/
 comfyui/models/
 *.log
 *.err.log
+*.pid

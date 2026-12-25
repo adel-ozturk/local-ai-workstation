@@ -1,18 +1,20 @@
-from contextlib import asynccontextmanager
 import asyncio
-from collections import OrderedDict
 import gc
 import io
+import logging
 import os
 import re
 import subprocess
 import threading
 import wave
+from collections import OrderedDict
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Response
+from pydantic import BaseModel, Field
 
 try:
     from piper_tts import PiperVoice, SynthesisConfig
@@ -23,13 +25,16 @@ except ImportError:
         PiperVoice = None  # type: ignore[assignment]
         SynthesisConfig = None  # type: ignore[assignment]
 
+logger = logging.getLogger("tts_router")
+
 SPEACHES_BASE_URL = os.environ.get("SPEACHES_BASE_URL", "http://speaches:8000").rstrip("/")
 MODELS_DIR = Path(os.environ.get("PIPER_MODELS_DIR", "/models"))
 MAX_CACHED_PIPER_VOICES = int(os.environ.get("MAX_CACHED_PIPER_VOICES", "4"))
+FFMPEG_TIMEOUT_SECONDS = int(os.environ.get("FFMPEG_TIMEOUT_SECONDS", "30"))
 
 EN_MODEL = os.environ.get("TTS_EN_MODEL", "speaches-ai/Kokoro-82M-v1.0-ONNX")
 
-# Local Piper models (0 MiB VRAM, ultra-fast CPU ONNX)
+# Local Piper ONNX models (0 MiB VRAM, CPU inference).
 PIPER_VOICES: dict[str, tuple[str, str]] = {
     "lila": ("de_DE-lila_hokuspokus-high.onnx", "de"),
     "ramona": ("de_DE-ramona-low.onnx", "de"),
@@ -39,7 +44,7 @@ PIPER_VOICES: dict[str, tuple[str, str]] = {
     "fettah": ("tr_TR-fettah-medium.onnx", "tr"),
 }
 
-# Speaches Kokoro English voices (female & male)
+# Speaches Kokoro English voices (female and male).
 KOKORO_VOICES = {
     "af_heart", "af_bella", "af_nova", "af_sarah", "af_sky", "af_alloy", "af_nicole",
     "bf_emma", "bf_alice", "bf_isabella", "bf_lily",
@@ -47,33 +52,33 @@ KOKORO_VOICES = {
     "bm_george", "bm_daniel", "bm_lewis", "bm_fable",
 }
 
-# Voices exposed in Open WebUI's dropdown (/v1/audio/voices)
+# Voices exposed in Open WebUI's dropdown (/v1/audio/voices).
 CATALOG_VOICES: list[dict[str, str]] = [
-    {"id": "auto", "name": "Auto Weiblich – Ultra-Schnell (DE Ramona / EN Amy / TR Antalia)"},
-    {"id": "auto_hq", "name": "Auto Weiblich – High Quality (DE Lila / EN Heart / TR Antalia)"},
-    {"id": "auto_male", "name": "Auto Männlich (DE Thorsten / EN Adam / TR Fettah)"},
-    {"id": "ramona", "name": "Deutsch – Ramona (Weiblich, Ultra-Schnell)"},
-    {"id": "lila", "name": "Deutsch – Lila (Weiblich, High Quality)"},
-    {"id": "thorsten", "name": "Deutsch – Thorsten (Männlich, High)"},
-    {"id": "amy", "name": "Englisch – Amy (Weiblich, US, Ultra-Schnell)"},
-    {"id": "antalia", "name": "Türkisch – Antalia (Weiblich, Medium)"},
-    {"id": "fettah", "name": "Türkisch – Fettah (Männlich, Medium)"},
-    {"id": "af_heart", "name": "Englisch – Heart (Weiblich, US, Kokoro HQ)"},
-    {"id": "af_bella", "name": "Englisch – Bella (Weiblich, US, Kokoro)"},
-    {"id": "af_nova", "name": "Englisch – Nova (Weiblich, US, Kokoro)"},
-    {"id": "af_sarah", "name": "Englisch – Sarah (Weiblich, US, Kokoro)"},
-    {"id": "bf_emma", "name": "Englisch – Emma (Weiblich, UK, Kokoro)"},
-    {"id": "am_adam", "name": "Englisch – Adam (Männlich, US, Kokoro)"},
-    {"id": "am_michael", "name": "Englisch – Michael (Männlich, US, Kokoro)"},
-    {"id": "bm_george", "name": "Englisch – George (Männlich, UK, Kokoro)"},
+    {"id": "auto", "name": "Auto Female - Fast (DE Ramona / EN Amy / TR Antalia)"},
+    {"id": "auto_hq", "name": "Auto Female - High Quality (DE Lila / EN Heart / TR Antalia)"},
+    {"id": "auto_male", "name": "Auto Male (DE Thorsten / EN Adam / TR Fettah)"},
+    {"id": "ramona", "name": "German - Ramona (Female, Fast)"},
+    {"id": "lila", "name": "German - Lila (Female, High)"},
+    {"id": "thorsten", "name": "German - Thorsten (Male, High)"},
+    {"id": "amy", "name": "English - Amy (Female, US, Fast)"},
+    {"id": "antalia", "name": "Turkish - Antalia (Female, Medium)"},
+    {"id": "fettah", "name": "Turkish - Fettah (Male, Medium)"},
+    {"id": "af_heart", "name": "English - Heart (Female, US, Kokoro HQ)"},
+    {"id": "af_bella", "name": "English - Bella (Female, US, Kokoro)"},
+    {"id": "af_nova", "name": "English - Nova (Female, US, Kokoro)"},
+    {"id": "af_sarah", "name": "English - Sarah (Female, US, Kokoro)"},
+    {"id": "bf_emma", "name": "English - Emma (Female, UK, Kokoro)"},
+    {"id": "am_adam", "name": "English - Adam (Male, US, Kokoro)"},
+    {"id": "am_michael", "name": "English - Michael (Male, US, Kokoro)"},
+    {"id": "bm_george", "name": "English - George (Male, UK, Kokoro)"},
 ]
 
-# Unambiguous language-specific characters
+# Unambiguous language-specific characters.
 DE_UNIQUE_RE = re.compile(r"[äÄß]")
 TR_UNIQUE_RE = re.compile(r"[ğĞşŞıİ]")
 TR_SOFT_RE = re.compile(r"[çÇ]")
 SHARED_DE_TR_RE = re.compile(r"[öÖüÜ]")
-WORD_RE = re.compile(r"[a-zA-ZäöüßÄÖÜçğıİöşüÇĞÖŞÜ]+")
+WORD_RE = re.compile(r"[a-zA-ZäöüßÄÖÜçğıİşÇĞŞ]+")
 
 DE_WORDS = {
     "der", "die", "das", "und", "ist", "nicht", "ich", "ein", "eine", "einen",
@@ -147,23 +152,49 @@ FORMAT_MIME = {
 
 _VOICE_CACHE: OrderedDict[str, Any] = OrderedDict()
 _VOICE_LOCK = threading.Lock()
+_SYNTH_LOCK = threading.Lock()
+_MODEL_PRESENCE_CACHE: dict[tuple[Path, str], bool] = {}
+
+
+def _has_piper_model(model_file: str) -> bool:
+    key = (MODELS_DIR, model_file)
+    cached = _MODEL_PRESENCE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    present = (MODELS_DIR / model_file).is_file()
+    _MODEL_PRESENCE_CACHE[key] = present
+    return present
+
+
+class SpeechRequest(BaseModel):
+    input: str = Field(..., max_length=10_000)
+    model: str | None = None
+    voice: str = "auto"
+    response_format: Literal["mp3", "wav", "opus", "flac", "aac", "pcm"] = "mp3"
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
 def _preload_default_voices() -> None:
-    """Warm primary DE/EN/TR Piper voices on startup to eliminate cold-start voice latency."""
+    """Warm primary DE/EN/TR Piper voices on startup to reduce cold-start latency."""
     for key in ("ramona", "amy", "antalia"):
         model_file, _ = PIPER_VOICES[key]
         if (MODELS_DIR / model_file).is_file():
             try:
-                _get_piper_voice(model_file)
-            except Exception:
-                pass
+                with _SYNTH_LOCK:
+                    _get_piper_voice(model_file)
+            except Exception as exc:
+                logger.warning("Failed to preload Piper voice '%s' (%s): %s", key, model_file, exc)
 
 
 @asynccontextmanager
-async def _lifespan(_app: FastAPI):
+async def _lifespan(fastapi_app: FastAPI):
+    client = httpx.AsyncClient(timeout=120.0, trust_env=False)
+    fastapi_app.state.http_client = client
     threading.Thread(target=_preload_default_voices, daemon=True).start()
-    yield
+    try:
+        yield
+    finally:
+        await client.aclose()
 
 
 app = FastAPI(title="Local DE/EN/TR Multi-Voice TTS Router", lifespan=_lifespan)
@@ -221,14 +252,14 @@ def resolve_target(requested_voice: str, text: str) -> tuple[str, str, str, str]
             return ("speaches", EN_MODEL, "af_heart", "en")
         return ("piper", PIPER_VOICES["lila"][0], "lila", "de")
 
-    # Default: auto (female, ultra-fast local Piper ONNX for DE/EN/TR)
+    # Default: auto (female, fast local Piper ONNX for DE/EN/TR).
     if lang == "tr":
         return ("piper", PIPER_VOICES["antalia"][0], "antalia", "tr")
     if lang == "en":
-        if (MODELS_DIR / PIPER_VOICES["amy"][0]).is_file():
+        if _has_piper_model(PIPER_VOICES["amy"][0]):
             return ("piper", PIPER_VOICES["amy"][0], "amy", "en")
         return ("speaches", EN_MODEL, "af_heart", "en")
-    if (MODELS_DIR / PIPER_VOICES["ramona"][0]).is_file():
+    if _has_piper_model(PIPER_VOICES["ramona"][0]):
         return ("piper", PIPER_VOICES["ramona"][0], "ramona", "de")
     return ("piper", PIPER_VOICES["lila"][0], "lila", "de")
 
@@ -269,37 +300,45 @@ def _encode_wav_bytes(wav_bytes: bytes, response_format: str) -> tuple[bytes, st
     if fmt not in ffmpeg_args:
         fmt = "mp3"
 
-    proc = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", *ffmpeg_args[fmt], "pipe:1"],
-        input=wav_bytes,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", *ffmpeg_args[fmt], "pipe:1"],
+            input=wav_bytes,
+            capture_output=True,
+            check=False,
+            timeout=FFMPEG_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"ffmpeg encoding to {fmt} timed out after {FFMPEG_TIMEOUT_SECONDS}s") from exc
+
     if proc.returncode != 0 or not proc.stdout:
         raise RuntimeError(f"ffmpeg encoding to {fmt} failed: {proc.stderr.decode('utf-8', 'ignore')[:300]}")
     return proc.stdout, FORMAT_MIME[fmt]
 
 
 def _synthesize_piper_sync(model_file: str, text: str, speed: float, response_format: str) -> tuple[bytes, str]:
-    voice = _get_piper_voice(model_file)
     clamped_speed = max(0.5, min(2.0, float(speed or 1.0)))
-
-    base_length_scale = 1.0
-    cfg = getattr(voice, "config", None)
-    if cfg is not None and getattr(cfg, "length_scale", None):
-        base_length_scale = float(cfg.length_scale)
-    length_scale = base_length_scale / clamped_speed
-
     buf = io.BytesIO()
-    with wave.open(buf, "wb") as wav_file:
-        if hasattr(voice, "synthesize_wav"):
-            if SynthesisConfig is not None:
-                syn_cfg = SynthesisConfig(length_scale=length_scale)
-                voice.synthesize_wav(text, wav_file, syn_config=syn_cfg)
+    # Serialize Piper/espeak-ng loading and synthesis because libespeak-ng uses non-thread-safe global state.
+    with _SYNTH_LOCK:
+        voice = _get_piper_voice(model_file)
+        base_length_scale = 1.0
+        cfg = getattr(voice, "config", None)
+        if cfg is not None and getattr(cfg, "length_scale", None):
+            base_length_scale = float(cfg.length_scale)
+        length_scale = base_length_scale / clamped_speed
+
+        with wave.open(buf, "wb") as wav_file:
+            if hasattr(voice, "synthesize_wav"):
+                if SynthesisConfig is not None:
+                    syn_cfg = SynthesisConfig(length_scale=length_scale)
+                    voice.synthesize_wav(text, wav_file, syn_config=syn_cfg)
+                else:
+                    if clamped_speed != 1.0:
+                        logger.warning("SynthesisConfig unavailable; speed=%.2f ignored for %s", clamped_speed, model_file)
+                    voice.synthesize_wav(text, wav_file)
             else:
-                voice.synthesize_wav(text, wav_file)
-        else:
-            voice.synthesize(text, wav_file, length_scale=length_scale)
+                voice.synthesize(text, wav_file, length_scale=length_scale)
 
     return _encode_wav_bytes(buf.getvalue(), response_format)
 
@@ -331,25 +370,24 @@ async def list_voices() -> dict[str, Any]:
 
 
 @app.post("/v1/audio/speech")
-async def synthesize(request: Request) -> Response:
-    payload = await request.json()
-    text = str(payload.get("input", "")).strip()
+async def synthesize(payload: SpeechRequest) -> Response:
+    text = payload.input.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Missing 'input' text")
 
-    req_voice = str(payload.get("voice", "auto"))
-    response_format = str(payload.get("response_format", "mp3"))
-    speed = float(payload.get("speed", 1.0))
-
-    backend, target_model, target_voice, lang = resolve_target(req_voice, text)
+    backend, target_model, target_voice, lang = resolve_target(payload.voice, text)
 
     if backend == "piper":
         try:
             audio_bytes, content_type = await asyncio.to_thread(
-                _synthesize_piper_sync, target_model, text, speed, response_format
+                _synthesize_piper_sync, target_model, text, payload.speed, payload.response_format
             )
+        except FileNotFoundError as exc:
+            logger.warning("Requested Piper model missing for voice '%s': %s", target_voice, exc)
+            raise HTTPException(status_code=503, detail="Requested local Piper voice model is unavailable") from exc
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Piper synthesis error: {exc}") from exc
+            logger.exception("Piper synthesis failed for voice '%s'", target_voice)
+            raise HTTPException(status_code=500, detail="Local Piper synthesis failed") from exc
 
         return Response(
             content=audio_bytes,
@@ -367,18 +405,33 @@ async def synthesize(request: Request) -> Response:
         "model": target_model,
         "input": text,
         "voice": target_voice,
-        "response_format": response_format,
-        "speed": speed,
+        "response_format": payload.response_format,
+        "speed": payload.speed,
     }
 
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        resp = await client.post(
-            f"{SPEACHES_BASE_URL}/v1/audio/speech",
-            json=upstream_payload,
-        )
+    client: httpx.AsyncClient | None = getattr(app.state, "http_client", None)
+    try:
+        if client is not None:
+            resp = await client.post(
+                f"{SPEACHES_BASE_URL}/v1/audio/speech",
+                json=upstream_payload,
+            )
+        else:
+            async with httpx.AsyncClient(timeout=120.0, trust_env=False) as tmp_client:
+                resp = await tmp_client.post(
+                    f"{SPEACHES_BASE_URL}/v1/audio/speech",
+                    json=upstream_payload,
+                )
+    except httpx.TimeoutException as exc:
+        logger.warning("Speaches TTS request timed out: %s", exc)
+        raise HTTPException(status_code=504, detail="Upstream Speaches TTS timed out") from exc
+    except httpx.RequestError as exc:
+        logger.warning("Speaches TTS request failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Upstream Speaches TTS unavailable") from exc
 
     if resp.status_code >= 400:
-        raise HTTPException(status_code=resp.status_code, detail=resp.text[:500])
+        logger.warning("Speaches TTS returned HTTP %s: %s", resp.status_code, resp.text[:300])
+        raise HTTPException(status_code=resp.status_code, detail=f"Upstream Speaches TTS returned HTTP {resp.status_code}")
 
     return Response(
         content=resp.content,

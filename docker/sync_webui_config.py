@@ -1,13 +1,15 @@
 """Idempotent configuration sync for Open WebUI v0.14.0 SQLite config store.
 
-Ensures Image (Z-Image-Turbo + Chroma1-HD + Qwen-Image-Edit), Video (Wan 2.2 T2V-A14B MoE + MMAudio 44k v2),
-MCP Tool Server (local-mcp-tools, Admin-only RBAC), Air-Gapped Jupyter Code Execution (Admin-only RBAC),
-Voice (DE+EN female), SearXNG, Docling Markdown-RAG, and YouTube (de,en) stay synchronized
-while preserving user accounts, chats, and any extra UI-added MCP servers.
+Keeps ComfyUI image/video connections, MCP tool server (admin-only), air-gapped
+Jupyter code execution (admin-only), CPU voice routing, SearXNG, Docling RAG,
+model presets, and the global vram_arbitrator filter in sync while preserving
+user accounts, chats, and extra UI-added MCP servers.
 """
+
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -25,16 +27,40 @@ WORKFLOWS_DIR = Path("/app/workflows")
 
 
 def _load_wf(filename: str) -> str:
-    return json.dumps(json.loads((WORKFLOWS_DIR / filename).read_text(encoding="utf-8")), separators=(",", ":"))
+    return json.dumps(
+        json.loads((WORKFLOWS_DIR / filename).read_text(encoding="utf-8")),
+        separators=(",", ":"),
+    )
 
 
-async def sync():
-    jupyter_token = os.environ.get("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "")
+def _load_vram_arbitrator_code() -> str:
+    candidates = [
+        Path("/app/filters/vram_arbitrator.py"),
+        Path(__file__).resolve().parent / "filters" / "vram_arbitrator.py",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    raise FileNotFoundError(
+        "vram_arbitrator.py not found in /app/filters or alongside sync_webui_config.py"
+    )
 
-    # 1. Dedicated Image Connections (strict capability separation prevents generator/edit UNet collisions)
+
+def _require_env(var_name: str, label: str) -> str:
+    val = os.environ.get(var_name, "").strip()
+    if not val or val.startswith(("REPLACE_WITH_", "CHANGE_ME")):
+        raise RuntimeError(f"{var_name} ({label}) must be set to a non-placeholder value.")
+    return val
+
+
+async def sync() -> None:
+    jupyter_token = _require_env("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "sourced from JUPYTER_TOKEN")
+    llama_api_key = _require_env("OPENAI_API_KEY", "sourced from LLAMA_SERVER_API_KEY")
+
+    # 1. Dedicated image connections (separate generator and edit UNets).
     zimage_conn = normalize_image_connection({
         "id": "comfyui-zimage",
-        "name": "ComfyUI Z-Image-Turbo (Schnell, 8 Steps)",
+        "name": "ComfyUI Z-Image-Turbo (Fast, 8 Steps)",
         "type": "comfyui",
         "url": "http://host.docker.internal:8188",
         "key": "",
@@ -60,7 +86,7 @@ async def sync():
 
     chroma_conn = normalize_image_connection({
         "id": "comfyui-chroma",
-        "name": "ComfyUI Chroma1-HD (Detail & Uncensored, 20 Steps)",
+        "name": "ComfyUI Chroma1-HD (Detail, 20 Steps)",
         "type": "comfyui",
         "url": "http://host.docker.internal:8188",
         "key": "",
@@ -87,7 +113,7 @@ async def sync():
 
     qwen_edit_conn = normalize_image_connection({
         "id": "comfyui-qwen-edit",
-        "name": "ComfyUI Qwen-Image-Edit (4-Step Bildbearbeitung)",
+        "name": "ComfyUI Qwen-Image-Edit (4-Step Edit)",
         "type": "comfyui",
         "url": "http://host.docker.internal:8188",
         "key": "",
@@ -107,10 +133,10 @@ async def sync():
         },
     })
 
-    # 2. ComfyUI Video Connection (Wan 2.2 T2V-A14B MoE Q4_K_M + LightX2V 6-Step + MMAudio 44k v2)
+    # 2. ComfyUI video connection (Wan 2.2 T2V-A14B MoE Q4_K_M + LightX2V 6-step + MMAudio 44k v2).
     video_14b_conn = normalize_video_connection({
         "id": "comfyui-video-14b",
-        "name": "ComfyUI Wan 2.2 14B MoE + Audio (Beste Qualitaet, 960x544, 5s)",
+        "name": "ComfyUI Wan 2.2 14B MoE + Audio (960x544, 5s)",
         "type": "comfyui",
         "url": "http://host.docker.internal:8188",
         "key": "",
@@ -138,7 +164,7 @@ async def sync():
         },
     })
 
-    # 3. Native MCP Streamable-HTTP Tool Server (Admin-only RBAC: access_grants=[] protects D:\AI\workspace!)
+    # 3. Streamable-HTTP MCP tool server (admin-only: access_grants=[] protects /workspace).
     existing_tools = await Config.get("tool_server.connections", []) or []
     other_tools = [
         t for t in existing_tools
@@ -159,13 +185,12 @@ async def sync():
         },
         "info": {
             "id": "local-mcp-tools",
-            "name": "Local MCP Tools (Workspace, Web, Zeit, Mathe)",
-            "description": "Gehaerter lokaler MCP-Server fuer D:\\AI\\workspace (Admin-only), Datum/Zeit, Web-Text und Mathe",
+            "name": "Local MCP Tools (Workspace, Web, Time, Math)",
+            "description": "Local MCP server for /workspace (admin-only), datetime, web fetch, and math",
         },
     }
 
-    # 4. Least-Privilege User Permissions: regular 'user' accounts get Chat/Web/Image/Video,
-    #    while arbitrary Python Code-Interpreter access to D:\AI\workspace stays Admin-only!
+    # 4. User permissions: regular users get chat/web/image/video; code interpreter stays admin-only.
     perms = await Config.get("user.permissions") or {}
     features = dict(perms.get("features") or {})
     features["video_generation"] = True
@@ -174,20 +199,20 @@ async def sync():
     features["code_interpreter"] = False
     perms["features"] = features
 
-    # Preserve admin-chosen default TTS voice in UI across restarts
+    # Preserve admin-chosen default TTS voice across restarts.
     existing_tts_voice = await Config.get("audio.tts.voice")
     tts_voice = existing_tts_voice if existing_tts_voice else "auto"
 
     updates = {
-        # Security & Privacy
+        # Auth and privacy
         "ui.enable_signup": False,
         "ui.default_user_role": "pending",
         "ui.enable_community_sharing": False,
         "auth.admin.show": False,
-        # Local llama-server Router Mode (Port 8085, WSL2-only, 0 MiB Idle-VRAM, zero cloud traffic)
+        # Local llama-server router (port 8085, WSL2-only, 0 MiB idle VRAM)
         "openai.enable": True,
         "openai.api_base_urls": ["http://host.docker.internal:8085/v1"],
-        "openai.api_keys": ["local-llama-key"],
+        "openai.api_keys": [llama_api_key],
         "openai.api_configs": {
             "0": {
                 "enable": True,
@@ -198,7 +223,7 @@ async def sync():
                 "auth_type": "bearer",
             }
         },
-        # Ollama & Background Task Tuning (no serial Thinking blockades on NUM_PARALLEL=1, multi-turn RAG rewrite enabled)
+        # Ollama and background task tuning (avoids queuing behind NUM_PARALLEL=1)
         "ollama.enable": True,
         "ollama.base_urls": ["http://host.docker.internal:11434"],
         "system_model.default": "",
@@ -208,7 +233,7 @@ async def sync():
         "system_model.query.retrieval.enable": True,
         "system_model.query.search.enable": True,
         "system_model.voice.prompt.enable": False,
-        # Hybrid-RAG + Docling Markdown Structure + Broadened Reranker Funnel + YouTube DE/EN
+        # Hybrid RAG + Docling Markdown extraction + YouTube transcript languages
         "rag.content_extraction_engine": "docling",
         "rag.docling_server_url": "http://docling:5001",
         "rag.embedding_engine": "ollama",
@@ -225,12 +250,14 @@ async def sync():
         "rag.top_k_reranker": 5,
         "rag.relevance_threshold": 0.18,
         "rag.youtube_loader_language": ["de", "en", "tr"],
-        # Private Local Web Search (SearXNG)
+        # Local web metasearch (SearXNG) and web loader guardrails
         "web.search.enable": True,
         "web.search.engine": "searxng",
         "web.search.searxng_query_url": "http://searxng:8080/search?q=<query>&format=json",
         "web.search.result_count": 5,
-        # Voice (DE+EN+TR Multi-Voice CPU, 0 MiB VRAM - weiblich & maennlich in UI waehlbar)
+        "web.search.trust_env": False,
+        "web.loader.ssl_verification": True,
+        # CPU-only voice pipeline (DE/EN/TR, 0 MiB VRAM)
         "audio.stt.engine": "openai",
         "audio.stt.openai.api_base_url": "http://speaches:8000/v1",
         "audio.stt.openai.api_key": "local-key",
@@ -241,7 +268,7 @@ async def sync():
         "audio.tts.model": "auto-de-en-tr",
         "audio.tts.voice": tts_voice,
         "audio.tts.split_on": "punctuation",
-        # Real Air-Gapped Jupyter Code Execution & Code Interpreter (Admin-only via user.permissions)
+        # Air-gapped Jupyter code execution (admin-only via user.permissions)
         "code_execution.enable": True,
         "code_execution.engine": "jupyter",
         "code_execution.jupyter.url": "http://jupyter:8888",
@@ -254,9 +281,9 @@ async def sync():
         "code_interpreter.jupyter.auth": "token",
         "code_interpreter.jupyter.auth_token": jupyter_token,
         "code_interpreter.jupyter.timeout": 120,
-        # MCP Tool Server (Admin-only via access_grants=[])
+        # MCP tool server (admin-only via access_grants=[])
         "tool_server.connections": [local_mcp] + other_tools,
-        # Tool Search (BM25): avoids injecting ~4k+ unused builtin tool schema tokens on every turn while keeping core tools instant
+        # BM25 tool search: keep DNS-pinned MCP fetch_webpage_text loaded instead of built-in fetch_url
         "chat.tool_search.enable": True,
         "chat.tool_search.engine": "bm25",
         "chat.tool_search.defer_builtin_tools": True,
@@ -264,18 +291,18 @@ async def sync():
             "generate_image",
             "generate_video",
             "search_web",
-            "fetch_url",
+            "fetch_webpage_text",
             "calculate_math",
             "get_current_datetime",
         ],
-        # Image Generation & Editing (ComfyUI; prompt.enable=False avoids redundant Ollama load/unload swap before render)
+        # Image generation and editing (prompt rewrite off to avoid extra Ollama swap before render)
         "image_generation.enable": True,
         "image_generation.prompt.enable": False,
         "images.edit.enable": True,
         "images.connections": [zimage_conn, chroma_conn, qwen_edit_conn],
         "image_generation.default_model": "comfyui-zimage:z_image_turbo_bf16.safetensors",
         "images.edit.default_model": "comfyui-qwen-edit:Qwen_Image_Edit-Q4_K_M.gguf",
-        # Video Generation (ComfyUI Wan 2.2 T2V-A14B MoE 960x544 5s + MMAudio 44k v2)
+        # Video generation (Wan 2.2 T2V-A14B MoE 960x544 5s + MMAudio 44k v2)
         "video_generation.enable": True,
         "videos.connections": [video_14b_conn],
         "video_generation.default_model": "comfyui-video-14b:Wan2.2-T2V-A14B-Q4_K_M",
@@ -283,10 +310,22 @@ async def sync():
     }
 
     await Config.upsert(updates)
-    _sync_model_preset(
+
+    qwen4_meta = {
+        "capabilities": {
+            "vision": True,
+            "file_upload": True,
+            "web_search": True,
+            "image_generation": True,
+            "code_interpreter": True,
+            "builtin_tools": True,
+            "usage": True,
+        }
+    }
+    voice_ok = _sync_model_preset(
         model_id="gemma4-voice:e4b",
         param_updates={"think": False, "num_predict": 180, "keep_alive": "30m"},
-        default_description="Ultraschnelles Live-Voice-Modell (DE/EN/TR, Thinking AUS, ohne Tool-Overhead)",
+        default_description="Fast live voice model (DE/EN/TR, think=false, tools disabled)",
         grant_public=True,
         meta_updates={
             "capabilities": {
@@ -300,28 +339,33 @@ async def sync():
             }
         },
     )
-    _sync_model_preset(
+    qwen16_ok = _sync_model_preset(
         model_id="qwen4-35b-a3b",
         param_updates={"temperature": 0.6, "top_p": 0.95, "top_k": 20},
-        default_description="Qwen4-35B-A3B UD-IQ4_XS (llama-server Router Mode, MTP + NVMe-Engram, Max-Speed Hybrid MoE)",
+        default_description="Qwen4-35B-A3B UD-IQ4_XS (llama-server router, 16k, MTP + NVMe Engram)",
         grant_public=True,
-        meta_updates={
-            "capabilities": {
-                "vision": True,
-                "file_upload": True,
-                "web_search": True,
-                "image_generation": True,
-                "code_interpreter": True,
-                "builtin_tools": True,
-                "usage": True,
-            }
-        },
+        meta_updates=qwen4_meta,
     )
-    _sync_vram_arbitrator_filter()
-    print(
-        f"[OK] Synced {len(updates)} hardened Open WebUI config keys + "
-        "3 dedicated ComfyUI image connections + Wan 2.2 14B MoE + MMAudio + gemma4-voice:e4b + qwen4-35b-a3b (llama-server :8085) + global vram_arbitrator filter"
+    qwen32_ok = _sync_model_preset(
+        model_id="qwen4-35b-a3b-32k",
+        param_updates={"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+        default_description="Qwen4-35B-A3B UD-IQ4_XS (llama-server router, 32k, MTP + NVMe Engram)",
+        grant_public=True,
+        meta_updates=qwen4_meta,
     )
+    filter_ok = _sync_vram_arbitrator_filter()
+
+    if voice_ok and qwen16_ok and qwen32_ok and filter_ok:
+        print(
+            f"[OK] Synced {len(updates)} Open WebUI config keys + "
+            "3 ComfyUI image connections + Wan 2.2 14B MoE + MMAudio + "
+            "model presets (gemma4-voice:e4b, qwen4-35b-a3b, qwen4-35b-a3b-32k) + vram_arbitrator filter"
+        )
+    else:
+        print(
+            f"[OK] Synced {len(updates)} Open WebUI config keys "
+            "(SQLite model presets and vram_arbitrator filter deferred until first admin account is created)"
+        )
 
 
 def _sync_model_preset(
@@ -331,34 +375,46 @@ def _sync_model_preset(
     grant_public: bool = False,
     meta_updates: dict | None = None,
     db_path: str = "/app/backend/data/webui.db",
-) -> None:
-    """Idempotently upsert a model preset in Open WebUI's SQLite DB without overwriting unrelated UI edits."""
+) -> bool:
+    """Idempotently upsert a model preset in Open WebUI's SQLite DB."""
     p = Path(db_path)
     if not p.is_file():
-        return
-    conn = sqlite3.connect(str(p))
+        return False
+    conn = sqlite3.connect(str(p), timeout=30.0)
     try:
         cur = conn.cursor()
-        admin_row = cur.execute("SELECT id FROM user WHERE role='admin' ORDER BY created_at ASC LIMIT 1").fetchone()
+        admin_row = cur.execute(
+            "SELECT id FROM user WHERE role='admin' ORDER BY created_at ASC LIMIT 1"
+        ).fetchone()
         if not admin_row:
-            return
+            return False
         admin_id = admin_row[0]
         ts = int(time.time())
 
-        existing = cur.execute("SELECT params, meta FROM model WHERE id=?", (model_id,)).fetchone()
-        params = json.loads(existing[0]) if (existing and existing[0]) else {}
+        existing = cur.execute(
+            "SELECT params, meta, is_active, version_id FROM model WHERE id=?", (model_id,)
+        ).fetchone()
+        prev_version_id = existing[3] if existing else None
+        existing_params = json.loads(existing[0]) if (existing and existing[0]) else {}
+        params = dict(existing_params)
         params.update(param_updates)
-        meta = json.loads(existing[1]) if (existing and existing[1]) else {
-            "profile_image_url": None,
-            "background_image_url": None,
-            "description": default_description,
-            "i18n": None,
-            "capabilities": None,
-            "knowledge": None,
-            "subagents": None,
-            "voice": None,
-            "voice_avatar": None,
-        }
+
+        existing_meta = (
+            json.loads(existing[1])
+            if (existing and existing[1])
+            else {
+                "profile_image_url": None,
+                "background_image_url": None,
+                "description": default_description,
+                "i18n": None,
+                "capabilities": None,
+                "knowledge": None,
+                "subagents": None,
+                "voice": None,
+                "voice_avatar": None,
+            }
+        )
+        meta = dict(existing_meta)
         if meta_updates:
             for mk, mv in meta_updates.items():
                 if isinstance(mv, dict) and isinstance(meta.get(mk), dict):
@@ -367,25 +423,43 @@ def _sync_model_preset(
                     meta[mk] = merged
                 else:
                     meta[mk] = mv
+
         params_json = json.dumps(params, separators=(",", ":"))
         meta_json = json.dumps(meta, separators=(",", ":"))
-        vid = str(uuid.uuid4())
 
-        if existing:
-            cur.execute(
-                "UPDATE model SET params=?, meta=?, is_active=1, updated_at=?, version_id=? WHERE id=?",
-                (params_json, meta_json, ts, vid, model_id),
+        changed = (
+            existing is None
+            or params != existing_params
+            or meta != existing_meta
+            or existing[2] != 1
+        )
+        if changed:
+            vid = str(uuid.uuid4())
+            if existing:
+                cur.execute(
+                    "UPDATE model SET params=?, meta=?, is_active=1, updated_at=?, version_id=? WHERE id=?",
+                    (params_json, meta_json, ts, vid, model_id),
+                )
+            else:
+                cur.execute(
+                    "INSERT INTO model (id, user_id, base_model_id, name, params, meta, updated_at, created_at, is_active, version_id) "
+                    "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 1, ?)",
+                    (model_id, admin_id, model_id, params_json, meta_json, ts, ts, vid),
+                )
+            snap = json.dumps(
+                {"name": model_id, "base_model_id": None, "params": params, "meta": meta},
+                separators=(",", ":"),
             )
-        else:
             cur.execute(
-                "INSERT INTO model (id, user_id, base_model_id, name, params, meta, updated_at, created_at, is_active, version_id) "
-                "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 1, ?)",
-                (model_id, admin_id, model_id, params_json, meta_json, ts, ts, vid),
+                "INSERT OR IGNORE INTO model_history (id, model_id, parent_id, snapshot, user_id, commit_message, created_at) "
+                "VALUES (?, ?, ?, ?, ?, NULL, ?)",
+                (vid, model_id, prev_version_id, snap, admin_id, ts),
             )
 
         if grant_public:
             grant = cur.execute(
-                "SELECT id FROM access_grant WHERE resource_type='model' AND resource_id=? AND principal_type='user' AND principal_id='*'",
+                "SELECT id FROM access_grant WHERE resource_type='model' AND resource_id=? "
+                "AND principal_type='user' AND principal_id='*'",
                 (model_id,),
             ).fetchone()
             if not grant:
@@ -395,168 +469,61 @@ def _sync_model_preset(
                     (str(uuid.uuid4()), model_id, ts),
                 )
 
-        snap = json.dumps(
-            {"name": model_id, "base_model_id": None, "params": params, "meta": meta},
-            separators=(",", ":"),
-        )
-        cur.execute(
-            "INSERT OR IGNORE INTO model_history (id, model_id, parent_id, snapshot, user_id, commit_message, created_at) "
-            "VALUES (?, ?, NULL, ?, ?, NULL, ?)",
-            (vid, model_id, snap, admin_id, ts),
-        )
         conn.commit()
+        return True
     finally:
         conn.close()
 
 
-VRAM_ARBITRATOR_CODE = '''"""
-title: Automatic VRAM Arbitrator (Ollama <-> llama-server)
-description: Automatically evicts conflicting LLM backends from the RTX 4070 SUPER before switching between Ollama and llama-server (Qwen4-35B-A3B).
-version: 1.0.0
-"""
-import asyncio
-import json
-import time
-import urllib.error
-import urllib.request
-from typing import Optional
-from pydantic import BaseModel, Field
-
-
-class Filter:
-    class Valves(BaseModel):
-        priority: int = Field(default=0, description="Filter priority (0 runs first)")
-        ollama_url: str = Field(default="http://host.docker.internal:11434", description="Ollama base URL")
-        llama_server_url: str = Field(default="http://host.docker.internal:8085", description="llama-server Router URL")
-        llama_server_api_key: str = Field(default="local-llama-key", description="llama-server bearer API key")
-        preserve_embedding_models: bool = Field(
-            default=True,
-            description="Keep tiny embedding models (e.g. bge-m3) in VRAM when switching to llama-server (~827 MiB headroom fits bge-m3)",
-        )
-
-    def __init__(self):
-        self.valves = self.Valves()
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-    def _http_json(self, url: str, payload: Optional[dict] = None, timeout: float = 3.0, bearer: Optional[str] = None):
-        data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        headers = {"Content-Type": "application/json"} if data is not None else {}
-        if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
-        req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
-        try:
-            with self._opener.open(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                return resp.status, (json.loads(raw) if raw.strip() else {})
-        except urllib.error.HTTPError as e:
-            return e.code, {}
-        except Exception:
-            return 0, {}
-
-    def _arbitrate_sync(self, model_id: str) -> None:
-        if not model_id:
-            return
-        llama_url = self.valves.llama_server_url.rstrip("/")
-        ollama_url = self.valves.ollama_url.rstrip("/")
-        key = self.valves.llama_server_api_key
-
-        st, mdata = self._http_json(f"{llama_url}/models", timeout=1.5, bearer=key)
-        entries = mdata.get("data", []) if (st == 200 and isinstance(mdata, dict)) else []
-        llama_ids = {e.get("id") for e in entries if e.get("id")}
-        loaded_llama = [
-            e.get("id") for e in entries
-            if e.get("id") and (
-                (e.get("status") or {}).get("value") if isinstance(e.get("status"), dict) else e.get("status")
-            ) in ("loaded", "loading")
-        ]
-
-        if model_id in llama_ids:
-            # Switching TO llama-server (Qwen4): evict any heavy Ollama LLMs first
-            ost, ps = self._http_json(f"{ollama_url}/api/ps", timeout=1.5)
-            if ost != 200:
-                return
-            to_evict = []
-            for m in (ps.get("models") or []):
-                name = m.get("model") or m.get("name") or ""
-                if not name:
-                    continue
-                if self.valves.preserve_embedding_models and any(k in name.lower() for k in ("bge", "embed", "nomic")):
-                    continue
-                code, _ = self._http_json(f"{ollama_url}/api/generate", {"model": name, "keep_alive": 0}, timeout=8.0)
-                if code != 200:
-                    self._http_json(f"{ollama_url}/api/embed", {"model": name, "input": "", "keep_alive": 0}, timeout=8.0)
-                to_evict.append(name)
-            if to_evict:
-                for _ in range(20):
-                    cst, check = self._http_json(f"{ollama_url}/api/ps", timeout=1.5)
-                    if cst == 200:
-                        rem = {(x.get("model") or x.get("name") or "") for x in (check.get("models") or [])}
-                        if not any(n in rem for n in to_evict):
-                            break
-                    time.sleep(0.15)
-        else:
-            # Switching TO Ollama: unload any resident llama-server model first
-            if not loaded_llama:
-                return
-            for mid in loaded_llama:
-                code, _ = self._http_json(f"{llama_url}/models/unload", {"model": mid}, timeout=8.0, bearer=key)
-                if code != 200:
-                    self._http_json(f"{llama_url}/models/unload", {"model_name": mid}, timeout=8.0, bearer=key)
-            for _ in range(25):
-                cst, check = self._http_json(f"{llama_url}/models", timeout=1.5, bearer=key)
-                if cst == 200 and isinstance(check, dict):
-                    still = [
-                        e.get("id") for e in (check.get("data") or [])
-                        if ((e.get("status") or {}).get("value") if isinstance(e.get("status"), dict) else e.get("status")) in ("loaded", "loading")
-                    ]
-                    if not still:
-                        break
-                time.sleep(0.15)
-
-    async def inlet(self, body: dict, __user__: Optional[dict] = None) -> dict:
-        try:
-            model_id = str(body.get("model") or "").strip()
-            await asyncio.to_thread(self._arbitrate_sync, model_id)
-        except Exception:
-            pass
-        return body
-'''
-
-
-def _sync_vram_arbitrator_filter(db_path: str = "/app/backend/data/webui.db") -> None:
-    """Idempotently installs/updates the global VRAM Arbitrator Filter (Ollama <-> llama-server)."""
+def _sync_vram_arbitrator_filter(db_path: str = "/app/backend/data/webui.db") -> bool:
+    """Idempotently install/update the global VRAM Arbitrator filter from filters/vram_arbitrator.py."""
     p = Path(db_path)
     if not p.is_file():
-        return
-    conn = sqlite3.connect(str(p))
+        return False
+    filter_code = _load_vram_arbitrator_code()
+    conn = sqlite3.connect(str(p), timeout=30.0)
     try:
         cur = conn.cursor()
-        admin_row = cur.execute("SELECT id FROM user WHERE role='admin' ORDER BY created_at ASC LIMIT 1").fetchone()
+        admin_row = cur.execute(
+            "SELECT id FROM user WHERE role='admin' ORDER BY created_at ASC LIMIT 1"
+        ).fetchone()
         if not admin_row:
-            return
+            return False
         admin_id = admin_row[0]
         ts = int(time.time())
+        ver_match = re.search(r"(?m)^version:\s*(\S+)", filter_code)
+        filter_version = ver_match.group(1) if ver_match else "1.0.0"
         fid = "vram_arbitrator"
-        meta = json.dumps({
-            "description": "Automatischer VRAM-Arbitrator zwischen Ollama und llama-server (Qwen4-35B-A3B)",
-            "manifest": {
-                "title": "Automatic VRAM Arbitrator (Ollama <-> llama-server)",
-                "version": "1.0.0",
+        meta = json.dumps(
+            {
+                "description": "Automatic VRAM arbitrator between Ollama and llama-server",
+                "manifest": {
+                    "title": "Automatic VRAM Arbitrator (Ollama <-> llama-server)",
+                    "version": filter_version,
+                },
             },
-        }, separators=(",", ":"))
-        existing = cur.execute("SELECT id FROM function WHERE id=?", (fid,)).fetchone()
+            separators=(",", ":"),
+        )
+        existing = cur.execute(
+            "SELECT name, type, content, meta, is_active, is_global FROM function WHERE id=?",
+            (fid,),
+        ).fetchone()
+        desired = ("Automatic VRAM Arbitrator", "filter", filter_code, meta, 1, 1)
+        if existing == desired:
+            return True
         if existing:
             cur.execute(
                 "UPDATE function SET name=?, type='filter', content=?, meta=?, is_active=1, is_global=1, updated_at=? WHERE id=?",
-                ("Automatic VRAM Arbitrator", VRAM_ARBITRATOR_CODE, meta, ts, fid),
+                ("Automatic VRAM Arbitrator", filter_code, meta, ts, fid),
             )
         else:
             cur.execute(
                 "INSERT INTO function (id, user_id, name, type, content, meta, valves, is_active, is_global, updated_at, created_at) "
                 "VALUES (?, ?, ?, 'filter', ?, ?, '{}', 1, 1, ?, ?)",
-                (fid, admin_id, "Automatic VRAM Arbitrator", VRAM_ARBITRATOR_CODE, meta, ts, ts),
+                (fid, admin_id, "Automatic VRAM Arbitrator", filter_code, meta, ts, ts),
             )
         conn.commit()
+        return True
     finally:
         conn.close()
 

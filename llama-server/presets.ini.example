@@ -13,8 +13,8 @@ jinja = true
 [qwen4-35b-a3b]
 # Empirically calibrated on RTX 4070 SUPER (12 GB) + i5-14400F (6P+4E) + 32 GB DDR5-5600 + Samsung 980 PRO
 # Measured: ~208 tok/s warm prefill, ~44–51 tok/s decode (MTP n-max=3), ~11.18 GiB VRAM (~820 MiB free)
-model = D:\AI\models\Qwen4-35B-A3B-UD-IQ4_XS\UD-IQ4_XS\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
-mmproj = D:\AI\models\Qwen4-35B-A3B-UD-IQ4_XS\mmproj-F16.gguf
+model = <AI_ROOT>\models\Qwen4-35B-A3B-UD-IQ4_XS\UD-IQ4_XS\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+mmproj = <AI_ROOT>\models\Qwen4-35B-A3B-UD-IQ4_XS\mmproj-F16.gguf
 mmproj-device = none
 fit = off
 n-gpu-layers = 99
@@ -38,8 +38,8 @@ top-k = 20
 
 [qwen4-35b-a3b-32k]
 # Long-context variant (32k ctx, n-cpu-moe=24 keeps ~850 MiB VRAM headroom)
-model = D:\AI\models\Qwen4-35B-A3B-UD-IQ4_XS\UD-IQ4_XS\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
-mmproj = D:\AI\models\Qwen4-35B-A3B-UD-IQ4_XS\mmproj-F16.gguf
+model = <AI_ROOT>\models\Qwen4-35B-A3B-UD-IQ4_XS\UD-IQ4_XS\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+mmproj = <AI_ROOT>\models\Qwen4-35B-A3B-UD-IQ4_XS\mmproj-F16.gguf
 mmproj-device = none
 fit = off
 n-gpu-layers = 99

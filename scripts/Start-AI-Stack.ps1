@@ -1,17 +1,40 @@
 param(
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$Rebuild,
+    [string]$RootDir = "",
+    [string]$LanIp = '192.168.1.100'
 )
 
 $ErrorActionPreference = 'Continue'
-Write-Host "=== Lokaler KI-Stack wird gestartet ===" -ForegroundColor Cyan
+Write-Host "=== Starting local AI stack ===" -ForegroundColor Cyan
 
-# 1. VRAM-Hinweis bei aktiver Wallpaper Engine
-$wp = Get-Process -Name "wallpaper64", "webwallpaper64" -ErrorAction SilentlyContinue
-if ($wp) {
-    Write-Host "[HINWEIS] Wallpaper Engine laeuft und belegt ~250-400 MiB VRAM. Fuer max. Puffer ggf. pausieren." -ForegroundColor Yellow
+$commonMod = if (Test-Path (Join-Path $PSScriptRoot "Common.psm1")) {
+    Join-Path $PSScriptRoot "Common.psm1"
+} else {
+    Join-Path $PSScriptRoot "scripts\Common.psm1"
+}
+Import-Module $commonMod -Force
+
+$RootDir = Resolve-AiStackRoot -ScriptDir $PSScriptRoot -ExplicitRoot $RootDir
+$paths = Resolve-AiStackPaths -RootDir $RootDir
+$dockerDir = $paths.DockerDir
+$comfyDir = $paths.ComfyDir
+$llamaLauncher = Join-Path $paths.LlamaDir "Start-LlamaServer.ps1"
+$envFile = $paths.EnvFile
+
+if (-not (Test-Path -LiteralPath $envFile)) {
+    Write-Host "[ERROR] Missing $envFile. Copy .env.example and populate random hex tokens first." -ForegroundColor Red
+    exit 1
 }
 
-# 2. Ollama Host-Server sicherstellen
+try {
+    $envMap = Read-DotEnvFile -EnvPath $envFile
+    $secrets = Assert-RequiredSecrets -EnvMap $envMap -Keys @("WEBUI_SECRET_KEY", "JUPYTER_TOKEN", "LLAMA_SERVER_API_KEY") -EnvPath $envFile
+} catch {
+    Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}
+
 function Test-HttpOk($url, $timeout = 2) {
     try {
         $r = Invoke-WebRequest -Uri $url -TimeoutSec $timeout -UseBasicParsing -ErrorAction Stop
@@ -19,38 +42,50 @@ function Test-HttpOk($url, $timeout = 2) {
     } catch { return $false }
 }
 
+# 1. Warn if Wallpaper Engine is consuming VRAM.
+$wp = Get-Process -Name "wallpaper64", "webwallpaper64" -ErrorAction SilentlyContinue
+if ($wp) {
+    Write-Host "[NOTE] Wallpaper Engine is running (~250-400 MiB VRAM). Pause it if you need maximum VRAM headroom." -ForegroundColor Yellow
+}
+
+# 2. Ensure Ollama host server is running.
 if (-not (Test-HttpOk "http://127.0.0.1:11434/api/version")) {
-    Write-Host "[1/5] Starte Ollama Server..." -ForegroundColor Yellow
+    Write-Host "[1/5] Starting Ollama server..." -ForegroundColor Yellow
     $ollamaApp = "$env:LOCALAPPDATA\Programs\Ollama\ollama app.exe"
-    if (Test-Path $ollamaApp) {
-        Start-Process -FilePath $ollamaApp -WindowStyle Minimized
-    } else {
-        Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden
+    Invoke-WithScopedEnv -SetEnv @{ OLLAMA_HOST = "0.0.0.0:11434" } -RemoveEnv @("WEBUI_SECRET_KEY", "JUPYTER_TOKEN", "LLAMA_SERVER_API_KEY", "LLAMA_API_KEY") -ScriptBlock {
+        if (Test-Path $ollamaApp) {
+            Start-Process -FilePath $ollamaApp -WindowStyle Minimized
+        } else {
+            Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden
+        }
     }
     $ok = $false
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Seconds 1
         if (Test-HttpOk "http://127.0.0.1:11434/api/version") { $ok = $true; break }
     }
-    if ($ok) { Write-Host "      [OK] Ollama bereit (127.0.0.1:11434)" -ForegroundColor Green }
-    else     { Write-Host "      [WARN] Ollama antwortet noch nicht auf Port 11434" -ForegroundColor Red }
+    if ($ok) { Write-Host "      [OK] Ollama ready (127.0.0.1:11434)" -ForegroundColor Green }
+    else     { Write-Host "      [WARN] Ollama is not responding yet on port 11434" -ForegroundColor Red }
 } else {
-    Write-Host "[1/5] Ollama laeuft bereits (127.0.0.1:11434)" -ForegroundColor Green
+    Write-Host "[1/5] Ollama is already running (127.0.0.1:11434)" -ForegroundColor Green
 }
 
-# 2b. llama-server Router Mode (Port 8085 WSL2-only, 0 MiB Idle-VRAM, 5 min Idle-Sleep)
-$llamaLauncher = "D:\AI\llama-server\Start-LlamaServer.ps1"
+# 3. Ensure llama-server router mode is running (non-fatal if llama-server binary is not installed yet).
 if (Test-Path $llamaLauncher) {
     if (-not (Test-HttpOk "http://127.0.0.1:8085/health")) {
-        Write-Host "[2/5] Starte llama-server Router Mode (Port 8085, 0 MiB Idle-VRAM)..." -ForegroundColor Yellow
-        & $llamaLauncher -Silent
+        Write-Host "[2/5] Starting llama-server router (port 8085, 0 MiB idle VRAM)..." -ForegroundColor Yellow
+        try {
+            & $llamaLauncher -Silent -ApiKey $secrets["LLAMA_SERVER_API_KEY"]
+        } catch {
+            Write-Host "      [WARN] llama-server skipped: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
     } else {
-        Write-Host "[2/5] llama-server laeuft bereits (127.0.0.1:8085)" -ForegroundColor Green
+        Write-Host "[2/5] llama-server is already running (127.0.0.1:8085)" -ForegroundColor Green
     }
 }
 
-# 3. Docker Desktop starten & warten
-Write-Host "[3/5] Starte Docker Desktop (WSL2 8 GB Limit)..." -ForegroundColor Yellow
+# 4. Start Docker Desktop and wait for the engine.
+Write-Host "[3/5] Starting Docker Desktop (WSL2 8 GB limit)..." -ForegroundColor Yellow
 $dockerReady = $false
 try {
     docker info *> $null
@@ -66,52 +101,99 @@ if (-not $dockerReady) {
     }
 }
 if ($dockerReady) {
-    Write-Host "      [OK] Docker Engine bereit" -ForegroundColor Green
+    Write-Host "      [OK] Docker engine ready" -ForegroundColor Green
 } else {
-    Write-Host "      [FEHLER] Docker Engine konnte nicht gestartet werden!" -ForegroundColor Red
+    Write-Host "      [ERROR] Could not start Docker engine." -ForegroundColor Red
     exit 1
 }
 
-# 4. Open WebUI + Caddy + Speaches (STT/TTS) + TTS-Router + Jupyter + MCP-Tools + SearXNG + Docling starten
-Write-Host "[4/5] Starte Docker-Stack (Open WebUI, Caddy, Voice, Jupyter, MCP, SearXNG, Docling)..." -ForegroundColor Yellow
-Push-Location "D:\AI\open-webui"
-docker compose up -d --build --remove-orphans
-Pop-Location
-docker exec open-webui python3 /app/sync_webui_config.py *> $null
+# 5. Start Docker Compose stack with secrets scoped strictly to the compose invocation.
+Write-Host "[4/5] Starting Docker stack ($dockerDir)..." -ForegroundColor Yellow
+$composeArgs = @("compose", "up", "-d", "--remove-orphans")
+if ($Rebuild) { $composeArgs += "--build" }
 
-# 5. Natives ComfyUI (CUDA Windows, Port 8188 via Firewall WSL2-only + SageAttention + 0.4 GB Reserve + Fail-Safe VRAM-Guard) starten
+$composeExit = 1
+Invoke-WithScopedEnv -SetEnv $secrets -ScriptBlock {
+    Push-Location $dockerDir
+    & docker @composeArgs
+    $script:composeExit = $LASTEXITCODE
+    Pop-Location
+}
+if ($composeExit -ne 0) {
+    Write-Host "      [ERROR] docker compose up failed (exit $composeExit). Aborting startup." -ForegroundColor Red
+    exit $composeExit
+}
+
+$webuiReady = $false
+for ($i = 0; $i -lt 30; $i++) {
+    docker exec open-webui python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)" *> $null
+    if ($LASTEXITCODE -eq 0) {
+        $webuiReady = $true
+        break
+    }
+    Start-Sleep -Seconds 2
+}
+
+if ($webuiReady) {
+    $syncOutput = docker exec open-webui python3 /app/sync_webui_config.py 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "      $($syncOutput -join ' ')" -ForegroundColor Green
+    } else {
+        Write-Host "      [WARN] sync_webui_config.py failed (exit $LASTEXITCODE): $($syncOutput -join ' ')" -ForegroundColor Red
+    }
+} else {
+    Write-Host "      [WARN] Open WebUI did not pass /health within 60s; skipped sync_webui_config.py" -ForegroundColor Yellow
+}
+
+# 6. Start native ComfyUI with ONLY LLAMA_SERVER_API_KEY (never WEBUI_SECRET_KEY or JUPYTER_TOKEN).
 if (-not (Test-HttpOk "http://127.0.0.1:8188/system_stats")) {
-    Write-Host "[5/5] Starte natives ComfyUI (Port 8188, SageAttention + Dynamic-VRAM + Fail-Safe VRAM-Guard)..." -ForegroundColor Yellow
-    $py = "D:\AI\ComfyUI\.venv\Scripts\python.exe"
-    if (Test-Path $py) {
-        Start-Process -FilePath $py `
-            -ArgumentList "main.py --listen 0.0.0.0 --port 8188 --reserve-vram 0.4 --use-sage-attention --preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata" `
-            -WorkingDirectory "D:\AI\ComfyUI" `
-            -WindowStyle Minimized `
-            -RedirectStandardOutput "D:\AI\ComfyUI\comfyui.log" `
-            -RedirectStandardError "D:\AI\ComfyUI\comfyui.err.log"
+    Write-Host "[5/5] Starting native ComfyUI (port 8188, SageAttention, 0.4 GB reserve)..." -ForegroundColor Yellow
+    $py = Join-Path $comfyDir ".venv\Scripts\python.exe"
+    $comfyMain = Join-Path $comfyDir "main.py"
+    if ((Test-Path $py) -and (Test-Path $comfyMain)) {
+        $comfyLog = Join-Path $comfyDir "comfyui.log"
+        $comfyErr = Join-Path $comfyDir "comfyui.err.log"
+        $comfyPidFile = Join-Path $comfyDir "comfyui.pid"
+        $comfyProc = $null
+        Invoke-WithScopedEnv `
+            -SetEnv @{ LLAMA_SERVER_API_KEY = $secrets["LLAMA_SERVER_API_KEY"] } `
+            -RemoveEnv @("WEBUI_SECRET_KEY", "JUPYTER_TOKEN", "LLAMA_API_KEY") `
+            -ScriptBlock {
+                $script:comfyProc = Start-Process -FilePath $py `
+                    -ArgumentList "`"$comfyMain`" --listen 0.0.0.0 --port 8188 --reserve-vram 0.4 --use-sage-attention --preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata" `
+                    -WorkingDirectory $comfyDir `
+                    -WindowStyle Minimized `
+                    -RedirectStandardOutput $comfyLog `
+                    -RedirectStandardError $comfyErr `
+                    -PassThru
+            }
+        if ($comfyProc) {
+            [System.IO.File]::WriteAllText($comfyPidFile, "$($comfyProc.Id)`n", (New-Object System.Text.UTF8Encoding($false)))
+        }
         $comfyOk = $false
         for ($i = 0; $i -lt 45; $i++) {
             Start-Sleep -Seconds 1
             if (Test-HttpOk "http://127.0.0.1:8188/system_stats") { $comfyOk = $true; break }
         }
-        if ($comfyOk) { Write-Host "      [OK] ComfyUI bereit (127.0.0.1:8188)" -ForegroundColor Green }
-        else          { Write-Host "      [WARN] ComfyUI startet noch (Log: D:\AI\ComfyUI\comfyui.err.log)" -ForegroundColor Yellow }
+        if ($comfyOk) { Write-Host "      [OK] ComfyUI ready (127.0.0.1:8188)" -ForegroundColor Green }
+        else          { Write-Host "      [WARN] ComfyUI is still starting (log: $comfyErr)" -ForegroundColor Yellow }
     } else {
-        Write-Host "      [WARN] ComfyUI venv nicht gefunden unter $py" -ForegroundColor Red
+        Write-Host "      [WARN] ComfyUI venv or main.py not found under $comfyDir" -ForegroundColor Red
     }
 } else {
-    Write-Host "[5/5] ComfyUI laeuft bereits (127.0.0.1:8188)" -ForegroundColor Green
+    Write-Host "[5/5] ComfyUI is already running (127.0.0.1:8188)" -ForegroundColor Green
 }
 
-# 6. Status-Zusammenfassung
+# 7. Status summary.
 Write-Host ""
-Write-Host "=== KI-Stack Status ===" -ForegroundColor Cyan
+Write-Host "=== Stack status ===" -ForegroundColor Cyan
 docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
-$vram = nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv,noheader
-Write-Host "GPU VRAM (Belegt / Frei / Gesamt): $vram" -ForegroundColor Cyan
-Write-Host "Web-UI (PC):    https://localhost:3000" -ForegroundColor Green
-Write-Host "Web-UI (Handy): https://192.168.1.100:3000" -ForegroundColor Green
+if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+    $vram = nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv,noheader
+    Write-Host "GPU VRAM (used / free / total): $vram" -ForegroundColor Cyan
+}
+Write-Host "Web UI (local): https://localhost:3000" -ForegroundColor Green
+Write-Host "Web UI (LAN):   https://${LanIp}:3000" -ForegroundColor Green
 Write-Host ""
 
 if (-not $NoBrowser) {
