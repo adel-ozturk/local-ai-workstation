@@ -4,7 +4,7 @@
 
 Personal reference architecture for a local-first multimodal AI workstation on Windows 11 with an RTX 4070 SUPER (12 GB VRAM), an i5-14400F, and 32 GB DDR5.
 
-The goal was to run chat, document search, voice calls (German, English, Turkish), image/video generation, web search, and an isolated Python sandbox on one machine without cloud APIs, and still get all my RAM and VRAM back for gaming. Running `Stop-AI-Stack.ps1` unloads Ollama and `llama-server`, stops ComfyUI and Docker, and runs `wsl --shutdown`.
+The goal was to run chat, document search, voice calls (German, English, Turkish), image/video generation, web search, and an isolated Python sandbox on one machine without cloud APIs, and still get all my RAM and VRAM back. Running `Stop-AI-Stack.ps1` unloads Ollama and `llama-server`, stops ComfyUI and Docker, and runs `wsl --shutdown`.
 
 ## AI-assisted setup (skill)
 
