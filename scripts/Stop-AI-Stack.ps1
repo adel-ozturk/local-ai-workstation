@@ -1,5 +1,6 @@
 param(
     [switch]$KeepOllama,
+    [switch]$ForceWslShutdown,
     [string]$RootDir = ""
 )
 
@@ -12,6 +13,7 @@ $commonMod = if (Test-Path (Join-Path $PSScriptRoot "Common.psm1")) {
     Join-Path $PSScriptRoot "scripts\Common.psm1"
 }
 Import-Module $commonMod -Force
+Update-SessionPath
 
 $RootDir = Resolve-AiStackRoot -ScriptDir $PSScriptRoot -ExplicitRoot $RootDir
 $paths = Resolve-AiStackPaths -RootDir $RootDir
@@ -106,12 +108,12 @@ foreach ($targetPid in $comfyPids) {
     Write-Host "      [OK] ComfyUI PID $targetPid stopped" -ForegroundColor Green
 }
 
-# 4. Bring down Docker Compose stack.
+# 4. Bring down Docker Compose stack across all profiles.
 Write-Host "[4/6] Stopping Docker containers..." -ForegroundColor Yellow
 docker info *> $null
 if ($LASTEXITCODE -eq 0) {
     Push-Location $dockerDir
-    docker compose down
+    docker compose --profile '*' down
     Pop-Location
 }
 
@@ -132,10 +134,24 @@ if (-not $dockerExited) {
     Get-Process -Name "Docker Desktop", "com.docker.backend" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
-# 6. Shut down WSL2 to release cached RAM.
-Write-Host "[6/6] Shutting down WSL2 (wsl --shutdown)..." -ForegroundColor Yellow
-wsl --shutdown
-Start-Sleep -Seconds 2
+# 6. Shut down WSL2 to release cached RAM (skip if non-Docker dev distros are active unless -ForceWslShutdown).
+$runningDistros = @()
+$rawRunningDistros = @(& wsl --list --running --quiet 2>$null)
+if ($LASTEXITCODE -eq 0) {
+    $runningDistros = @(
+        $rawRunningDistros |
+            ForEach-Object { ($_ -replace "`0", "").Trim() } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    )
+}
+$otherDistros = @($runningDistros | Where-Object { $_ -notin @("docker-desktop", "docker-desktop-data") })
+if ($otherDistros.Count -gt 0 -and -not $ForceWslShutdown) {
+    Write-Host "[6/6] Skipping 'wsl --shutdown' because other WSL2 distros are running: $($otherDistros -join ', '). Pass -ForceWslShutdown to force." -ForegroundColor Yellow
+} else {
+    Write-Host "[6/6] Shutting down WSL2 (wsl --shutdown)..." -ForegroundColor Yellow
+    wsl --shutdown
+    Start-Sleep -Seconds 2
+}
 
 Write-Host ""
 Write-Host "=== Idle state ===" -ForegroundColor Green

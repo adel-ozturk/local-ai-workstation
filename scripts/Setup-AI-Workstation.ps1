@@ -1,0 +1,303 @@
+﻿<#
+.SYNOPSIS
+    Single-command orchestrator for the modular Windows 11 local AI workstation.
+    Enforces read-only planning (-Phase plan), explicit user approval (-Phase apply -Approved),
+    resumable execution via install-state.json, and strict offline verification (-Phase verify).
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase plan -Json
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase apply -Modules core,rag,search,voice -Approved
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase verify
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet("plan", "apply", "verify", "diagnose")]
+    [string]$Phase = "plan",
+
+    [string]$RootDir = "",
+
+    [string]$ProbeJson = "",
+
+    [string[]]$Modules = @(),
+
+    [string[]]$ChatModels = @(),
+
+    [string[]]$VoiceLanguages = @(),
+
+    [string[]]$ComfyPipelines = @(),
+
+    [int]$WebUiPort = 0,
+
+    [switch]$LanMode,
+
+    [string]$LanIp = "",
+
+    [string]$LanSubnet = "",
+
+    [string]$Hostname = "",
+
+    [switch]$CreateShortcuts,
+
+    [switch]$Approved,
+
+    [switch]$SkipFirewall,
+
+    [switch]$IgnoreDiskCheck,
+
+    [switch]$ForceIncompatible,
+
+    [switch]$RefreshFromProbe,
+
+    [switch]$AllowOneDrive,
+
+    [switch]$Json
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$commonMod = Join-Path $PSScriptRoot "Common.psm1"
+Import-Module $commonMod -Force
+Update-SessionPath
+
+$RootDir = Resolve-AiStackRoot -ScriptDir $PSScriptRoot -ExplicitRoot $RootDir
+$paths = Resolve-AiStackPaths -RootDir $RootDir
+
+$probeScript = Join-Path $PSScriptRoot "Probe-Hardware.ps1"
+$curatedScript = Join-Path $PSScriptRoot "Get-CuratedModels.ps1"
+$prereqsScript = Join-Path $PSScriptRoot "Install-Prereqs.ps1"
+$initScript = Join-Path $PSScriptRoot "Init-StackConfig.ps1"
+$assetsScript = Join-Path $PSScriptRoot "Install-ModuleAssets.ps1"
+$testScript = Join-Path $PSScriptRoot "Test-AI-Stack.ps1"
+$startScript = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "Start-AI-Stack.ps1")) {
+    Join-Path $PSScriptRoot "Start-AI-Stack.ps1"
+} else {
+    Join-Path $RootDir "Start-KI-Stack.ps1"
+}
+$fwScript = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "harden_firewall.ps1")) {
+    Join-Path $PSScriptRoot "harden_firewall.ps1"
+} else {
+    Join-Path $RootDir "harden_firewall.ps1"
+}
+
+$probePath = if (-not [string]::IsNullOrWhiteSpace($ProbeJson)) { $ProbeJson } else { Join-Path $RootDir "probe.json" }
+
+function Test-IsOneDrivePath([string]$TargetPath) {
+    $od = [string]$env:OneDrive
+    return ($TargetPath -match '(?i)(?:^|[\\/])OneDrive(?:\s*-\s*[^\\/]+)?(?:[\\/]|$)') -or (
+        -not [string]::IsNullOrWhiteSpace($od) -and $TargetPath.StartsWith($od, [System.StringComparison]::OrdinalIgnoreCase)
+    )
+}
+
+function Get-BlockedModuleNames($BlockedObj) {
+    if ($null -eq $BlockedObj) { return @() }
+    if ($BlockedObj -is [System.Collections.IDictionary]) { return @($BlockedObj.Keys) }
+    if ($BlockedObj -is [System.Array]) { return @($BlockedObj) }
+    return @($BlockedObj.PSObject.Properties.Name)
+}
+
+if ($Phase -eq "diagnose") {
+    & $testScript -RootDir $RootDir -Diagnose
+    exit $LASTEXITCODE
+}
+
+if ($Phase -eq "plan") {
+    if ([string]::IsNullOrWhiteSpace($ProbeJson)) {
+        $probeRaw = (& $probeScript -OutFile $probePath -Json) -join "`n"
+    } else {
+        if (-not (Test-Path -LiteralPath $probePath)) { throw "ProbeJson not found: $probePath" }
+        $probeRaw = Get-Content -LiteralPath $probePath -Raw -Encoding UTF8
+    }
+    $probe = $probeRaw | ConvertFrom-Json
+    $curatedRaw = (& $curatedScript -RootDir $RootDir -ProbeJson $probePath -Json) -join "`n"
+    $curated = $curatedRaw | ConvertFrom-Json
+
+    $warnings = New-Object System.Collections.Generic.List[string]
+    if (Test-IsOneDrivePath $RootDir) {
+        $warnings.Add("Install folder '$RootDir' is inside OneDrive. Relocate to a local path like C:\AI or E:\LocalAI before applying.")
+    }
+    if ($probe.cpu -and $probe.cpu.PSObject.Properties["wmi_available"] -and (-not [bool]$probe.cpu.wmi_available)) {
+        $warnings.Add("WMI/CIM is restricted in this shell (sandboxed agent terminal). Run Phases 1-8 outside the sandbox or in Windows PowerShell.")
+    }
+    if ($probe.gpu -and $probe.gpu.PSObject.Properties["non_nvidia_gpu_detected"] -and [bool]$probe.gpu.non_nvidia_gpu_detected) {
+        $warnings.Add("No NVIDIA CUDA GPU detected (AMD/Intel GPU found). Use T0 CPU-only modules (core, search, optional rag).")
+    }
+    if ($probe.gpu -and $probe.gpu.PSObject.Properties["high_vram_in_use"] -and [bool]$probe.gpu.high_vram_in_use) {
+        $warnings.Add("More than 2000 MiB VRAM is currently in use. Close games or heavy GPU apps before benchmarking/running models.")
+    }
+    if ($probe.tools -and $probe.tools.wsl -and $probe.tools.wsl.PSObject.Properties["wsl_enabled"] -and (-not [bool]$probe.tools.wsl.wsl_enabled)) {
+        $warnings.Add("WSL2 does not appear enabled yet. Install-Prereqs will pause for 'wsl --install --no-distribution' + reboot.")
+    }
+
+    $suggestedPort = 3000
+    if ($probe.occupied_ports -and $probe.occupied_ports.PSObject.Properties["3000"] -and $probe.occupied_ports."3000") {
+        $suggestedPort = 3001
+        $warnings.Add("Port 3000 is currently occupied by '$($probe.occupied_ports.'3000')'; defaulting suggested WebUI port to 3001.")
+    }
+    if ($probe.network -and $probe.network.network_category -eq "Public") {
+        $warnings.Add("Active network profile on '$($probe.network.interface)' is Public. Switch to Private if enabling lan-https.")
+    }
+
+    $recMods = if ($probe.recommendation -and $probe.recommendation.recommended_modules) { @($probe.recommendation.recommended_modules) } else { @("core", "search") }
+    $portFlag = if ($suggestedPort -ne 3000) { " -WebUiPort $suggestedPort" } else { "" }
+    $nextCmd = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase apply -RootDir `"$RootDir`" -Modules `"$($recMods -join ',')`"$portFlag -Approved"
+
+    $existingState = Get-InstallState -RootDir $RootDir
+    $planObj = [ordered]@{
+        phase          = "plan"
+        root_dir       = $RootDir
+        probe_file     = $probePath
+        install_state  = $existingState
+        suggested_port = $suggestedPort
+        warnings       = $warnings.ToArray()
+        probe          = $probe
+        curated_models = $curated
+        next_command   = $nextCmd
+    }
+
+    if ($Json) {
+        $planObj | ConvertTo-Json -Depth 8
+    } else {
+        $blockedNames = @(Get-BlockedModuleNames $probe.recommendation.blocked_modules)
+        Write-Host "=== Local AI Workstation Plan (Read-Only) ===" -ForegroundColor Cyan
+        Write-Host "RootDir:       $RootDir"
+        Write-Host "Tier:          $($probe.recommendation.tier) (Recommended modules: $($recMods -join ', '))" -ForegroundColor Green
+        Write-Host "Blocked mods:  $($blockedNames -join ', ')"
+        Write-Host "Suggested port:$suggestedPort"
+        if ($warnings.Count -gt 0) {
+            Write-Host "`nWarnings:" -ForegroundColor Yellow
+            foreach ($w in $warnings) { Write-Host "  - $w" -ForegroundColor Yellow }
+        }
+        Write-Host "`nNext step (only after user approval):" -ForegroundColor Cyan
+        Write-Host "  $nextCmd"
+    }
+    exit 0
+}
+
+if ($Phase -eq "apply") {
+    if (-not $Approved) {
+        Write-Host "[BLOCKED] -Phase apply requires explicit user approval (-Approved). Run '-Phase plan' first, present the summary card (hardware tier, modules, models, disk impact, manual prompts) to the user, and re-run with -Approved only after confirmation." -ForegroundColor Red
+        exit 2
+    }
+
+    if ((Test-IsOneDrivePath $RootDir) -and (-not $AllowOneDrive)) {
+        throw "Refusing to install inside OneDrive folder '$RootDir'. Choose a local path like C:\AI or E:\LocalAI (or pass -AllowOneDrive)."
+    }
+
+    if (-not (Test-Path -LiteralPath $probePath)) {
+        Write-Host "[1/6] Running hardware probe ($probePath)..." -ForegroundColor Cyan
+        & $probeScript -OutFile $probePath -Json *> $null
+    }
+    $probe = Get-Content -LiteralPath $probePath -Raw -Encoding UTF8 | ConvertFrom-Json
+
+    Write-Host "[2/6] Checking/installing prerequisites..." -ForegroundColor Cyan
+    & $prereqsScript -RootDir $RootDir -ProbeJson $probePath
+    $prExit = $LASTEXITCODE
+    $st = Get-InstallState -RootDir $RootDir
+    if ($st -and $st.stage -in @("awaiting_wsl_install", "awaiting_docker_ready", "blocked_virtualization")) {
+        Write-Host "[PAUSED] Setup checkpointed at stage '$($st.stage)'. Complete the manual step above, then re-run this exact command to resume." -ForegroundColor Yellow
+        exit $(if ($prExit -ne 0) { $prExit } else { 0 })
+    }
+    if ($prExit -ne 0) { exit $prExit }
+
+    Write-Host "[3/6] Generating stack configuration..." -ForegroundColor Cyan
+    $initArgs = @{
+        RootDir   = $RootDir
+        ProbeJson = $probePath
+    }
+    if ($Modules.Count -gt 0) { $initArgs["Modules"] = $Modules }
+    elseif (-not (Test-Path -LiteralPath (Join-Path $RootDir "stack.config.json")) -and $probe.recommendation -and $probe.recommendation.recommended_modules) {
+        $initArgs["Modules"] = @($probe.recommendation.recommended_modules)
+    }
+    if ($ChatModels.Count -gt 0) { $initArgs["ChatModels"] = $ChatModels }
+    if ($VoiceLanguages.Count -gt 0) { $initArgs["VoiceLanguages"] = $VoiceLanguages }
+    if ($ComfyPipelines.Count -gt 0) { $initArgs["ComfyPipelines"] = $ComfyPipelines }
+    if ($WebUiPort -gt 0) { $initArgs["WebUiPort"] = $WebUiPort }
+    elseif ($probe.occupied_ports -and $probe.occupied_ports.PSObject.Properties["3000"] -and $probe.occupied_ports."3000") {
+        $initArgs["WebUiPort"] = 3001
+    }
+    if ($LanMode) { $initArgs["LanMode"] = $true }
+    if (-not [string]::IsNullOrWhiteSpace($LanIp)) { $initArgs["LanIp"] = $LanIp }
+    if (-not [string]::IsNullOrWhiteSpace($LanSubnet)) { $initArgs["LanSubnet"] = $LanSubnet }
+    if (-not [string]::IsNullOrWhiteSpace($Hostname)) { $initArgs["Hostname"] = $Hostname }
+    if ($CreateShortcuts) { $initArgs["CreateShortcuts"] = $true }
+    if ($ForceIncompatible) { $initArgs["ForceIncompatible"] = $true }
+    if ($RefreshFromProbe) { $initArgs["RefreshFromProbe"] = $true }
+    if ($AllowOneDrive) { $initArgs["AllowOneDrive"] = $true }
+    & $initScript @initArgs
+
+    Write-Host "[4/6] Downloading/installing module assets..." -ForegroundColor Cyan
+    $assetArgs = @{ RootDir = $RootDir }
+    if ($IgnoreDiskCheck) { $assetArgs["IgnoreDiskCheck"] = $true }
+    & $assetsScript @assetArgs
+
+    $cfg = Get-Content -LiteralPath (Join-Path $RootDir "stack.config.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    $finalPort = if ($cfg.webui_port) { [int]$cfg.webui_port } else { 3000 }
+    $lanEnabled = [bool]$cfg.lan_enabled
+
+    Write-Host "[5/6] Checking Windows Firewall rules..." -ForegroundColor Cyan
+    $existingFw = @(Get-NetFirewallRule -DisplayName 'AI-Stack:*' -ErrorAction SilentlyContinue)
+    $fwSig = "$lanEnabled|$($cfg.lan_subnet)|$finalPort"
+    $fwSigFile = Join-Path $paths.DockerDir ".last_fw_sig"
+    $prevFwSig = if (Test-Path -LiteralPath $fwSigFile) { (Get-Content -LiteralPath $fwSigFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
+    $needsFwUpdate = ($existingFw.Count -eq 0) -or ($prevFwSig -ne $fwSig)
+    if ($needsFwUpdate -and (-not $SkipFirewall) -and (Test-Path -LiteralPath $fwScript)) {
+        $fwArgList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$fwScript`"", "-WebUiPort", "$finalPort")
+        if ($lanEnabled) {
+            $fwArgList += @("-LanSubnet", "`"$($cfg.lan_subnet)`"")
+            if ($probe.network -and $probe.network.network_category -eq "Public" -and $probe.network.interface) {
+                $fwArgList += @("-SetInterfacePrivate", "`"$($probe.network.interface)`"")
+            }
+        } else {
+            $fwArgList += "-LocalhostOnly"
+        }
+        Write-Host "      Requesting one Administrator UAC prompt for Windows Firewall rules..." -ForegroundColor Yellow
+        try {
+            $fwProc = Start-Process -FilePath "powershell.exe" -ArgumentList ($fwArgList -join " ") -Verb RunAs -Wait -PassThru
+        } catch {
+            throw "Windows Firewall elevation was cancelled or failed ($($_.Exception.Message)). Re-run after approving UAC, or run harden_firewall.ps1 manually as Administrator and re-run with -SkipFirewall."
+        }
+        if ($fwProc.ExitCode -ne 0) {
+            throw "harden_firewall.ps1 failed (exit $($fwProc.ExitCode))."
+        }
+        Write-Utf8NoBomLf -Path $fwSigFile -Content "$fwSig`n"
+    } else {
+        Write-Host "      [OK] Firewall rules up to date or -SkipFirewall specified." -ForegroundColor Green
+    }
+
+    Write-Host "[6/6] First-boot online cache bootstrap..." -ForegroundColor Cyan
+    & $startScript -RootDir $RootDir -BootstrapOnline -NoBrowser
+    if ($LASTEXITCODE -ne 0) {
+        throw "Start-AI-Stack.ps1 -BootstrapOnline failed (exit $LASTEXITCODE)."
+    }
+
+    $scheme = if ($lanEnabled) { "https" } else { "http" }
+    Write-Host "`n=== Action Required Before Final Verification ===" -ForegroundColor Cyan
+    if ($lanEnabled) {
+        $caFile = Join-Path $paths.DockerDir "caddy-root-ca.crt"
+        Write-Host "1. Trust Caddy Root CA (opens a Windows Security Warning Yes/No popup — click Yes):" -ForegroundColor Yellow
+        Write-Host "   Import-Certificate -FilePath `"$caFile`" -CertStoreLocation Cert:\CurrentUser\Root"
+    }
+    Write-Host "2. Open ${scheme}://localhost:${finalPort} in your browser and create the first Admin account." -ForegroundColor Yellow
+    Write-Host "3. Then run final sync, offline lock, and strict verification:" -ForegroundColor Yellow
+    Write-Host "   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase verify -RootDir `"$RootDir`""
+    exit 0
+}
+
+if ($Phase -eq "verify") {
+    Write-Host "[1/3] Syncing Open WebUI SQLite config..." -ForegroundColor Cyan
+    $syncOut = docker exec open-webui python3 /app/sync_webui_config.py 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "sync_webui_config.py failed (exit $LASTEXITCODE): $($syncOut -join ' ')"
+    }
+    Write-Host "      $($syncOut -join ' ')" -ForegroundColor Green
+
+    Write-Host "[2/3] Locking offline mode (HF_HUB_OFFLINE=1)..." -ForegroundColor Cyan
+    & $startScript -RootDir $RootDir -NoBrowser
+    if ($LASTEXITCODE -ne 0) {
+        throw "Offline restart failed (exit $LASTEXITCODE)."
+    }
+
+    Write-Host "[3/3] Running strict post-install verification..." -ForegroundColor Cyan
+    & $testScript -RootDir $RootDir -Strict
+    exit $LASTEXITCODE
+}

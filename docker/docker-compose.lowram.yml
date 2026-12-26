@@ -1,0 +1,11 @@
+services:
+  open-webui:
+    mem_limit: 1536m
+  docling:
+    mem_limit: 1280m
+  speaches:
+    mem_limit: 768m
+  tts-router:
+    mem_limit: 512m
+  jupyter:
+    mem_limit: 512m

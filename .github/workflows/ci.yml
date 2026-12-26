@@ -24,9 +24,6 @@ jobs:
       - name: Run Python unit tests
         run: pytest -v
 
-      - name: Run PowerShell script tests
-        run: pwsh -NoProfile -File tests/test_scripts.ps1
-
       - name: Validate Docker Compose config (fail-fast secrets and valid render)
         run: |
           if WEBUI_SECRET_KEY="" JUPYTER_TOKEN=ci-dummy LLAMA_SERVER_API_KEY=ci-dummy docker compose -f docker/docker-compose.yml config -q 2>/dev/null; then
@@ -41,7 +38,12 @@ jobs:
             echo "Compose should fail when LLAMA_SERVER_API_KEY is missing"
             exit 1
           fi
-          WEBUI_SECRET_KEY=ci-dummy-secret JUPYTER_TOKEN=ci-dummy-token LLAMA_SERVER_API_KEY=ci-dummy-llama-key docker compose -f docker/docker-compose.yml config -q
+          WEBUI_SECRET_KEY=ci-dummy-secret JUPYTER_TOKEN=ci-dummy-token LLAMA_SERVER_API_KEY=ci-dummy-llama-key docker compose -f docker/docker-compose.yml --profile '*' config -q
+          WEBUI_SECRET_KEY=ci-dummy-secret JUPYTER_TOKEN=ci-dummy-token LLAMA_SERVER_API_KEY=ci-dummy-llama-key docker compose -f docker/docker-compose.yml -f docker/docker-compose.localhost.yml -f docker/docker-compose.lowram.yml --profile '*' config -q
+          if WEBUI_SECRET_KEY=ci-dummy-secret JUPYTER_TOKEN=ci-dummy-token LLAMA_SERVER_API_KEY=ci-dummy-llama-key CONTENT_EXTRACTION_ENGINE="" RAG_EMBEDDING_ENGINE="" AUDIO_STT_ENGINE="" AUDIO_TTS_ENGINE="" RAG_RERANKING_MODEL="" docker compose -f docker/docker-compose.yml config | grep -E 'CONTENT_EXTRACTION_ENGINE: docling|RAG_EMBEDDING_ENGINE: ollama|AUDIO_STT_ENGINE: openai|AUDIO_TTS_ENGINE: openai|RAG_RERANKING_MODEL: BAAI'; then
+            echo "Compose overrode intentionally empty disableable env vars with defaults"
+            exit 1
+          fi
 
       - name: Check for forbidden files or private LAN references
         run: |
@@ -53,3 +55,16 @@ jobs:
             echo "Private LAN or local drive marker found in tracked files"
             exit 1
           fi
+
+  powershell-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Run PowerShell script tests (Windows PowerShell 5.1)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/test_scripts.ps1
+
+      - name: Run PowerShell script tests (PowerShell 7)
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/test_scripts.ps1

@@ -325,3 +325,101 @@ def test_sync_enforces_rbac_preserves_mcp_and_loads_workflows(sync_env, monkeypa
             for inp_name, val in (node.get("inputs") or {}).items():
                 if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str) and isinstance(val[1], int):
                     assert val[0] in wf, f"{conn_cfg['id']}: node {nid}.{inp_name} links to missing node {val[0]!r}"
+
+
+def test_sync_core_only_mode_disables_optional_modules_and_preserves_custom_mcp(sync_env, monkeypatch: pytest.MonkeyPatch):
+    mod, store, _, db_path = sync_env
+    monkeypatch.setenv("AI_STACK_MODULES", "core")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", raising=False)
+    mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_api.json").parent
+
+    # Seed an active vram_arbitrator filter and custom MCP to verify Day-2 deactivation.
+    assert mod._sync_vram_arbitrator_filter(db_path=str(db_path)) is True
+    extra_mcp = {"info": {"id": "custom-ui-mcp", "name": "Custom"}, "url": "http://example.local/mcp"}
+    store["tool_server.connections"] = [
+        {"info": {"id": "local-mcp-tools"}, "url": "http://mcp-tools:8002/mcp"},
+        extra_mcp,
+    ]
+    monkeypatch.setattr(
+        mod,
+        "_deactivate_vram_arbitrator_filter",
+        lambda db_path=str(db_path): mod._deactivate_vram_arbitrator_filter.__wrapped__(db_path)
+        if hasattr(mod._deactivate_vram_arbitrator_filter, "__wrapped__")
+        else None,
+    )
+    orig_deactivate = mod._deactivate_vram_arbitrator_filter
+    # Use a fresh reference to the real function via closure
+    conn = sqlite3.connect(str(db_path))
+    conn.close()
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: None)
+    # Reload real deactivate helper on db_path
+    real_mod = load_project_module("sync_webui_config_deactivate_ref", "docker/sync_webui_config.py")
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: real_mod._deactivate_vram_arbitrator_filter(str(db_path)))
+
+    asyncio.run(mod.sync())
+
+    assert store["openai.enable"] is False
+    assert store["rag.content_extraction_engine"] == ""
+    assert store["rag.embedding_engine"] == ""
+    assert store["rag.embedding_model"] == ""
+    assert store["rag.enable_hybrid_search"] is False
+    assert store["web.search.enable"] is False
+    assert store["audio.stt.engine"] == ""
+    assert store["audio.tts.engine"] == ""
+    assert store["code_execution.enable"] is False
+    assert store["code_interpreter.enable"] is False
+    assert store["image_generation.enable"] is False
+    assert store["video_generation.enable"] is False
+    assert store["images.connections"] == []
+    assert store["videos.connections"] == []
+    assert [t["info"]["id"] for t in store["tool_server.connections"]] == ["custom-ui-mcp"]
+
+    conn = sqlite3.connect(str(db_path))
+    row = conn.execute("SELECT is_active, is_global FROM function WHERE id='vram_arbitrator'").fetchone()
+    conn.close()
+    assert row == (0, 0)
+    assert orig_deactivate is not None
+
+
+def test_sync_8gb_media_subset_loads_gguf_and_chroma_only(sync_env, monkeypatch: pytest.MonkeyPatch):
+    mod, store, _, db_path = sync_env
+    monkeypatch.setenv("AI_STACK_MODULES", "core,media")
+    monkeypatch.setenv("COMFYUI_PIPELINES", "z-image-gguf,chroma")
+    mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_gguf_api.json").parent
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: None)
+
+    asyncio.run(mod.sync())
+
+    assert store["image_generation.enable"] is True
+    assert store["images.edit.enable"] is False
+    assert store["video_generation.enable"] is False
+    assert [c["id"] for c in store["images.connections"]] == ["comfyui-zimage-gguf", "comfyui-chroma"]
+    assert store["image_generation.default_model"] == "comfyui-zimage-gguf:z-image-turbo-Q4_K_M.gguf"
+    assert store["videos.connections"] == []
+
+
+def test_sync_does_not_cripple_non_voice_chat_model_id(sync_env, monkeypatch: pytest.MonkeyPatch):
+    mod, _, _, db_path = sync_env
+    monkeypatch.setenv("AI_STACK_MODULES", "core,voice")
+    monkeypatch.setenv("VOICE_MODEL_ID", "gemma4:e2b")
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: None)
+    orig_preset = mod._sync_model_preset
+    monkeypatch.setattr(mod, "_sync_model_preset", lambda **kwargs: orig_preset(**{**kwargs, "db_path": str(db_path)}))
+
+    asyncio.run(mod.sync())
+    conn = sqlite3.connect(str(db_path))
+    row = conn.execute("SELECT id FROM model WHERE id='gemma4:e2b'").fetchone()
+    conn.close()
+    assert row is None
+
+
+def test_sync_defaults_tts_voice_for_single_custom_language(sync_env, monkeypatch: pytest.MonkeyPatch):
+    mod, store, _, _ = sync_env
+    monkeypatch.setenv("AI_STACK_MODULES", "core,voice")
+    monkeypatch.setenv("VOICE_LANGUAGES", "fr")
+    monkeypatch.setenv("VOICE_MODEL_ID", "")
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: None)
+
+    asyncio.run(mod.sync())
+    assert store["audio.tts.voice"] == "siwis"

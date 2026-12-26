@@ -1,0 +1,869 @@
+{
+  "schema_version": 2,
+  "ollama": {
+    "models": [
+      {
+        "tag": "llama3.2:3b",
+        "name": "Llama 3.2 3B",
+        "family": "llama",
+        "roles": ["fast", "general"],
+        "size_gb": 1.88,
+        "min_vram_gb": 0,
+        "min_ram_gb": 8,
+        "capabilities": ["tools"],
+        "recommended_ctx": 8192,
+        "license": "Llama-3.2",
+        "why": "Lightest general-purpose chat model; runs cleanly on CPU-only or 4-6 GB GPUs."
+      },
+      {
+        "tag": "phi4-mini:3.8b",
+        "name": "Phi-4 Mini 3.8B",
+        "family": "phi4",
+        "roles": ["fast", "reasoning"],
+        "size_gb": 2.32,
+        "min_vram_gb": 0,
+        "min_ram_gb": 8,
+        "capabilities": ["tools"],
+        "recommended_ctx": 8192,
+        "license": "MIT",
+        "why": "Compact MIT-licensed model strong on structured logic and math for low-spec PCs."
+      },
+      {
+        "tag": "qwen3:4b",
+        "name": "Qwen 3 4B",
+        "family": "qwen3",
+        "roles": ["fast", "reasoning", "general"],
+        "size_gb": 2.33,
+        "min_vram_gb": 0,
+        "min_ram_gb": 8,
+        "capabilities": ["tools", "thinking", "multilingual"],
+        "recommended_ctx": 8192,
+        "license": "Apache-2.0",
+        "why": "Strong all-rounder for CPU-only and 6 GB GPUs with toggleable thinking and tool calling."
+      },
+      {
+        "tag": "qwen3.5:2b",
+        "name": "Qwen 3.5 2B",
+        "family": "qwen3.5",
+        "roles": ["fast", "vision"],
+        "size_gb": 2.5,
+        "min_vram_gb": 0,
+        "min_ram_gb": 8,
+        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "recommended_ctx": 8192,
+        "license": "Apache-2.0",
+        "why": "Ultra-light multimodal vision + tool model for CPU-only or 6 GB GPUs."
+      },
+      {
+        "tag": "qwen3.5:4b",
+        "name": "Qwen 3.5 4B",
+        "family": "qwen3.5",
+        "roles": ["general", "vision", "fast"],
+        "size_gb": 3.1,
+        "min_vram_gb": 6,
+        "min_ram_gb": 8,
+        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "recommended_ctx": 16384,
+        "license": "Apache-2.0",
+        "why": "Best spacious multimodal model for 6-8 GB GPUs; leaves generous headroom for bge-m3."
+      },
+      {
+        "tag": "gemma4:e2b",
+        "name": "Gemma 4 E2B",
+        "family": "gemma4",
+        "roles": ["general", "vision", "voice"],
+        "size_gb": 4.27,
+        "min_vram_gb": 6,
+        "min_ram_gb": 12,
+        "capabilities": ["vision", "audio", "tools", "thinking", "multilingual"],
+        "recommended_ctx": 8192,
+        "license": "Gemma",
+        "why": "Compact multimodal Gemma 4 with native vision, audio, and tool support for 6 GB GPUs."
+      },
+      {
+        "tag": "qwen2.5-coder:7b",
+        "name": "Qwen 2.5 Coder 7B",
+        "family": "qwen2.5-coder",
+        "roles": ["coding"],
+        "size_gb": 4.36,
+        "min_vram_gb": 8,
+        "min_ram_gb": 16,
+        "capabilities": ["tools"],
+        "recommended_ctx": 16384,
+        "license": "Apache-2.0",
+        "why": "Fast, battle-tested coding specialist that fits 8 GB VRAM with 16k context + RAG."
+      },
+      {
+        "tag": "llama3.1:8b",
+        "name": "Llama 3.1 8B",
+        "family": "llama",
+        "roles": ["general", "writing"],
+        "size_gb": 4.58,
+        "min_vram_gb": 8,
+        "min_ram_gb": 16,
+        "capabilities": ["tools"],
+        "recommended_ctx": 16384,
+        "license": "Llama-3.1",
+        "why": "Reliable classic 8B general chat and writing model with solid tool calling."
+      },
+      {
+        "tag": "deepseek-r1:8b",
+        "name": "DeepSeek-R1 8B",
+        "family": "deepseek-r1",
+        "roles": ["reasoning"],
+        "size_gb": 4.87,
+        "min_vram_gb": 8,
+        "min_ram_gb": 16,
+        "capabilities": ["thinking"],
+        "recommended_ctx": 16384,
+        "license": "MIT",
+        "why": "Dedicated chain-of-thought reasoning for 8 GB GPUs. No native tool calling — pair with a tool-capable primary."
+      },
+      {
+        "tag": "qwen3:8b",
+        "name": "Qwen 3 8B",
+        "family": "qwen3",
+        "roles": ["general", "reasoning"],
+        "size_gb": 4.87,
+        "min_vram_gb": 8,
+        "min_ram_gb": 16,
+        "capabilities": ["tools", "thinking", "multilingual"],
+        "recommended_ctx": 16384,
+        "license": "Apache-2.0",
+        "why": "Strong 8 GB reasoning + general chat model that keeps tool calling enabled."
+      },
+      {
+        "tag": "qwen3.5:9b",
+        "name": "Qwen 3.5 9B",
+        "family": "qwen3.5",
+        "roles": ["general", "vision", "long_context", "coding"],
+        "size_gb": 6.1,
+        "min_vram_gb": 8,
+        "min_ram_gb": 16,
+        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "recommended_ctx": 16384,
+        "license": "Apache-2.0",
+        "why": "Verified 64k long-context workhorse on 12 GB (72.2 tok/s); fits 8 GB at 8k-16k context."
+      },
+      {
+        "tag": "gemma4:e4b",
+        "name": "Gemma 4 E4B",
+        "family": "gemma4",
+        "roles": ["general", "vision", "voice"],
+        "size_gb": 6.13,
+        "min_vram_gb": 8,
+        "min_ram_gb": 16,
+        "capabilities": ["vision", "audio", "tools", "thinking", "multilingual"],
+        "recommended_ctx": 16384,
+        "license": "Gemma",
+        "why": "Verified fast live-voice and 8 GB daily driver (vision + audio + tools, 90-120 tok/s)."
+      },
+      {
+        "tag": "mistral-nemo:12b",
+        "name": "Mistral Nemo 12B",
+        "family": "mistral",
+        "roles": ["general", "writing"],
+        "size_gb": 6.59,
+        "min_vram_gb": 12,
+        "min_ram_gb": 16,
+        "capabilities": ["tools", "multilingual"],
+        "recommended_ctx": 16384,
+        "license": "Apache-2.0",
+        "why": "Natural prose and multilingual writing alternative for 12 GB GPUs."
+      },
+      {
+        "tag": "gemma4:12b",
+        "name": "Gemma 4 12B",
+        "family": "gemma4",
+        "roles": ["general", "vision"],
+        "size_gb": 7.47,
+        "min_vram_gb": 12,
+        "min_ram_gb": 16,
+        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "recommended_ctx": 16384,
+        "license": "Gemma",
+        "why": "Verified 12 GB daily driver: 100% GPU with bge-m3 at 16k context (85.7 tok/s)."
+      },
+      {
+        "tag": "qwen2.5-coder:14b",
+        "name": "Qwen 2.5 Coder 14B",
+        "family": "qwen2.5-coder",
+        "roles": ["coding"],
+        "size_gb": 8.37,
+        "min_vram_gb": 12,
+        "min_ram_gb": 16,
+        "capabilities": ["tools"],
+        "recommended_ctx": 16384,
+        "license": "Apache-2.0",
+        "why": "Top dense coding model for 12-16 GB GPUs with clean multi-file debugging."
+      },
+      {
+        "tag": "deepseek-r1:14b",
+        "name": "DeepSeek-R1 14B",
+        "family": "deepseek-r1",
+        "roles": ["reasoning"],
+        "size_gb": 8.37,
+        "min_vram_gb": 12,
+        "min_ram_gb": 16,
+        "capabilities": ["thinking"],
+        "recommended_ctx": 16384,
+        "license": "MIT",
+        "why": "Strong 12-16 GB math and logic specialist. No native tool calling — pair with a tool-capable primary."
+      },
+      {
+        "tag": "phi4:14b",
+        "name": "Phi-4 14B",
+        "family": "phi4",
+        "roles": ["reasoning", "writing"],
+        "size_gb": 8.43,
+        "min_vram_gb": 12,
+        "min_ram_gb": 16,
+        "capabilities": [],
+        "recommended_ctx": 16384,
+        "license": "MIT",
+        "why": "Sharp STEM and analytical writing for 12-16 GB GPUs. No native tool calling."
+      },
+      {
+        "tag": "qwen3:14b",
+        "name": "Qwen 3 14B",
+        "family": "qwen3",
+        "roles": ["general", "reasoning"],
+        "size_gb": 8.64,
+        "min_vram_gb": 12,
+        "min_ram_gb": 16,
+        "capabilities": ["tools", "thinking", "multilingual"],
+        "recommended_ctx": 16384,
+        "license": "Apache-2.0",
+        "why": "High-accuracy 12-16 GB reasoning model that retains full tool calling."
+      },
+      {
+        "tag": "gpt-oss:20b",
+        "name": "GPT-OSS 20B (MXFP4 MoE)",
+        "family": "gpt-oss",
+        "roles": ["general", "reasoning", "coding"],
+        "size_gb": 12.85,
+        "min_vram_gb": 16,
+        "min_ram_gb": 24,
+        "capabilities": ["tools", "thinking"],
+        "recommended_ctx": 32768,
+        "license": "Apache-2.0",
+        "why": "OpenAI Apache-2.0 MoE with adjustable reasoning effort and strong agentic tool use; fits 16 GB VRAM."
+      },
+      {
+        "tag": "devstral:24b",
+        "name": "Devstral 24B",
+        "family": "devstral",
+        "roles": ["coding"],
+        "size_gb": 13.35,
+        "min_vram_gb": 16,
+        "min_ram_gb": 24,
+        "capabilities": ["tools"],
+        "recommended_ctx": 16384,
+        "license": "Apache-2.0",
+        "why": "Mistral/All Hands agentic SWE-bench coding model; fits 16 GB VRAM at 8k-16k context."
+      },
+      {
+        "tag": "devstral-small-2:24b",
+        "name": "Devstral Small 2 (24B)",
+        "family": "devstral",
+        "roles": ["coding"],
+        "size_gb": 14.14,
+        "min_vram_gb": 24,
+        "min_ram_gb": 32,
+        "capabilities": ["tools"],
+        "recommended_ctx": 32768,
+        "license": "Apache-2.0",
+        "why": "Updated 24B agentic software engineering specialist with 128k context for 24 GB+ GPUs."
+      },
+      {
+        "tag": "qwen3.5:27b",
+        "name": "Qwen 3.5 27B",
+        "family": "qwen3.5",
+        "roles": ["general", "vision", "reasoning"],
+        "size_gb": 16.28,
+        "min_vram_gb": 24,
+        "min_ram_gb": 32,
+        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "recommended_ctx": 32768,
+        "license": "Apache-2.0",
+        "why": "Frontier-class 24 GB multimodal reasoning and vision model."
+      },
+      {
+        "tag": "qwen3-coder:30b",
+        "name": "Qwen 3 Coder 30B (MoE)",
+        "family": "qwen3-coder",
+        "roles": ["coding"],
+        "size_gb": 17.28,
+        "min_vram_gb": 24,
+        "min_ram_gb": 32,
+        "capabilities": ["tools"],
+        "recommended_ctx": 32768,
+        "license": "Apache-2.0",
+        "why": "Fast MoE coding flagship for 24 GB+ GPUs with high decode speed and long context."
+      },
+      {
+        "tag": "qwen3:30b",
+        "name": "Qwen 3 30B (MoE)",
+        "family": "qwen3",
+        "roles": ["general", "reasoning", "fast"],
+        "size_gb": 17.28,
+        "min_vram_gb": 24,
+        "min_ram_gb": 32,
+        "capabilities": ["tools", "thinking", "multilingual"],
+        "recommended_ctx": 32768,
+        "license": "Apache-2.0",
+        "why": "Very fast 30B MoE general + reasoning model for 24 GB+ GPUs."
+      },
+      {
+        "tag": "gemma4:26b",
+        "name": "Gemma 4 26B",
+        "family": "gemma4",
+        "roles": ["general", "vision"],
+        "size_gb": 17.44,
+        "min_vram_gb": 24,
+        "min_ram_gb": 32,
+        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "recommended_ctx": 32768,
+        "license": "Gemma",
+        "why": "Balanced 24 GB multimodal daily driver with full GPU residency."
+      },
+      {
+        "tag": "qwen2.5-coder:32b",
+        "name": "Qwen 2.5 Coder 32B",
+        "family": "qwen2.5-coder",
+        "roles": ["coding"],
+        "size_gb": 18.49,
+        "min_vram_gb": 24,
+        "min_ram_gb": 32,
+        "capabilities": ["tools"],
+        "recommended_ctx": 32768,
+        "license": "Apache-2.0",
+        "why": "Dense 32B coding powerhouse for 24 GB+ GPUs."
+      },
+      {
+        "tag": "deepseek-r1:32b",
+        "name": "DeepSeek-R1 32B",
+        "family": "deepseek-r1",
+        "roles": ["reasoning"],
+        "size_gb": 18.49,
+        "min_vram_gb": 24,
+        "min_ram_gb": 32,
+        "capabilities": ["thinking"],
+        "recommended_ctx": 32768,
+        "license": "MIT",
+        "why": "Deep chain-of-thought reasoning for 24 GB+ GPUs. No native tool calling."
+      },
+      {
+        "tag": "gemma4:31b",
+        "name": "Gemma 4 31B",
+        "family": "gemma4",
+        "roles": ["general", "vision", "reasoning"],
+        "size_gb": 18.99,
+        "min_vram_gb": 24,
+        "min_ram_gb": 32,
+        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "recommended_ctx": 32768,
+        "license": "Gemma",
+        "why": "Dense Gemma 4 flagship for 24 GB+ GPUs when maximum quality matters over context headroom."
+      }
+    ],
+    "embeddings": [
+      {
+        "tag": "nomic-embed-text:latest",
+        "name": "Nomic Embed Text",
+        "size_gb": 0.26,
+        "min_vram_gb": 0,
+        "languages": "en",
+        "max_ctx": 8192,
+        "why": "Lightest embedding model (~300 MiB VRAM); ideal for CPU-only or 6 GB GPUs."
+      },
+      {
+        "tag": "qwen3-embedding:0.6b",
+        "name": "Qwen 3 Embedding 0.6B",
+        "size_gb": 0.6,
+        "min_vram_gb": 0,
+        "languages": "100+ languages",
+        "max_ctx": 32768,
+        "why": "Compact multilingual 32k-context embedder for 6-8 GB GPUs."
+      },
+      {
+        "tag": "mxbai-embed-large:latest",
+        "name": "Mixedbread Embed Large",
+        "size_gb": 0.62,
+        "min_vram_gb": 6,
+        "languages": "en",
+        "max_ctx": 512,
+        "why": "High-accuracy English-only retrieval in a small footprint."
+      },
+      {
+        "tag": "bge-m3:latest",
+        "name": "BGE-M3 (Default)",
+        "size_gb": 1.08,
+        "min_vram_gb": 8,
+        "languages": "100+ languages",
+        "max_ctx": 8192,
+        "why": "Verified hybrid multilingual default (~799 MiB runtime delta alongside chat models)."
+      },
+      {
+        "tag": "qwen3-embedding:4b",
+        "name": "Qwen 3 Embedding 4B",
+        "size_gb": 2.33,
+        "min_vram_gb": 16,
+        "languages": "100+ languages",
+        "max_ctx": 32768,
+        "why": "Top retrieval accuracy and 32k context for 16-24+ GB GPUs."
+      }
+    ],
+    "tiers": {
+      "T0": {
+        "chat": ["qwen3:4b"],
+        "embed": "nomic-embed-text:latest",
+        "voice_base": "",
+        "voice_modelfile": "",
+        "long_context_modelfile": "",
+        "role_picks": {
+          "general": ["qwen3:4b", "llama3.2:3b"],
+          "coding": ["qwen3:4b", "phi4-mini:3.8b"],
+          "reasoning": ["qwen3:4b", "phi4-mini:3.8b"],
+          "fast": ["llama3.2:3b", "qwen3.5:2b"],
+          "vision": ["qwen3.5:2b"]
+        }
+      },
+      "T1": {
+        "chat": ["qwen3.5:4b"],
+        "embed": "qwen3-embedding:0.6b",
+        "voice_base": "gemma4:e2b",
+        "voice_modelfile": "ollama/Modelfile.gemma4-voice-e2b",
+        "long_context_modelfile": "",
+        "role_picks": {
+          "general": ["qwen3.5:4b", "gemma4:e2b"],
+          "coding": ["qwen3.5:4b", "qwen3:4b"],
+          "reasoning": ["qwen3:4b", "phi4-mini:3.8b"],
+          "fast": ["llama3.2:3b", "qwen3.5:2b"],
+          "vision": ["qwen3.5:4b", "gemma4:e2b"]
+        }
+      },
+      "T2": {
+        "chat": ["gemma4:e4b"],
+        "embed": "bge-m3:latest",
+        "voice_base": "gemma4:e4b",
+        "voice_modelfile": "ollama/Modelfile.gemma4-voice-e4b",
+        "long_context_modelfile": "",
+        "role_picks": {
+          "general": ["gemma4:e4b", "qwen3.5:4b", "llama3.1:8b"],
+          "coding": ["qwen2.5-coder:7b", "qwen3.5:9b"],
+          "reasoning": ["qwen3:8b", "deepseek-r1:8b"],
+          "fast": ["qwen3.5:4b", "qwen3:4b"],
+          "vision": ["gemma4:e4b", "qwen3.5:4b", "qwen3.5:9b"]
+        }
+      },
+      "T3": {
+        "chat": ["gemma4:12b", "qwen3.5:9b"],
+        "embed": "bge-m3:latest",
+        "voice_base": "gemma4:e4b",
+        "voice_modelfile": "ollama/Modelfile.gemma4-voice-e4b",
+        "long_context_modelfile": "ollama/Modelfile.qwen35-64k",
+        "role_picks": {
+          "general": ["gemma4:12b", "qwen3.5:9b", "mistral-nemo:12b"],
+          "coding": ["qwen2.5-coder:14b", "qwen3.5:9b"],
+          "reasoning": ["qwen3:14b", "deepseek-r1:14b", "phi4:14b"],
+          "fast": ["gemma4:e4b", "qwen3:8b"],
+          "vision": ["gemma4:12b", "qwen3.5:9b"]
+        }
+      },
+      "T4": {
+        "chat": ["gemma4:12b", "qwen3.5:9b"],
+        "embed": "bge-m3:latest",
+        "voice_base": "gemma4:e4b",
+        "voice_modelfile": "ollama/Modelfile.gemma4-voice-e4b",
+        "long_context_modelfile": "ollama/Modelfile.qwen35-64k",
+        "role_picks": {
+          "general": ["gemma4:12b", "gpt-oss:20b", "qwen3:14b"],
+          "coding": ["qwen2.5-coder:14b", "devstral:24b", "gpt-oss:20b"],
+          "reasoning": ["gpt-oss:20b", "qwen3:14b", "deepseek-r1:14b"],
+          "fast": ["gemma4:e4b", "qwen3:8b"],
+          "vision": ["gemma4:12b", "qwen3.5:9b"]
+        }
+      },
+      "T5": {
+        "chat": ["gemma4:26b", "gemma4:12b"],
+        "embed": "bge-m3:latest",
+        "voice_base": "gemma4:e4b",
+        "voice_modelfile": "ollama/Modelfile.gemma4-voice-e4b",
+        "long_context_modelfile": "",
+        "role_picks": {
+          "general": ["gemma4:26b", "qwen3.5:27b", "gemma4:31b", "qwen3:30b"],
+          "coding": ["qwen3-coder:30b", "devstral-small-2:24b", "qwen2.5-coder:32b"],
+          "reasoning": ["qwen3.5:27b", "deepseek-r1:32b", "gpt-oss:20b"],
+          "fast": ["qwen3:30b", "gemma4:12b"],
+          "vision": ["gemma4:26b", "qwen3.5:27b", "gemma4:31b"]
+        }
+      }
+    }
+  },
+  "heavy_llm": {
+    "llama_cpp_release": "b13638",
+    "min_vram_gb": 12,
+    "min_ram_gb": 32,
+    "prefers_nvme": true,
+    "cuda_12_4": {
+      "bin_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/llama-b13638-bin-win-cuda-12.4-x64.zip",
+      "cudart_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/cudart-llama-bin-win-cuda-12.4-x64.zip",
+      "size_gb": 0.45
+    },
+    "cuda_13_5": {
+      "bin_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/llama-b13638-bin-win-cuda-13.5-x64.zip",
+      "cudart_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/cudart-llama-bin-win-cuda-13.5-x64.zip",
+      "size_gb": 0.45
+    },
+    "qwen4_35b_a3b": [
+      {
+        "rel_path": "models/Qwen4-35B-A3B-UD-IQ4_XS/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        "size_gb": 11.2,
+        "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+      },
+      {
+        "rel_path": "models/Qwen4-35B-A3B-UD-IQ4_XS/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+        "size_gb": 10.7,
+        "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
+      },
+      {
+        "rel_path": "models/Qwen4-35B-A3B-UD-IQ4_XS/mmproj-F16.gguf",
+        "size_gb": 0.9,
+        "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-F16.gguf"
+      }
+    ]
+  },
+  "piper_voices": [
+    {
+      "id": "amy",
+      "lang": "en",
+      "display_name": "English - Amy (Female, US, Fast)",
+      "builtin_in_router": true,
+      "file": "en_US-amy-medium.onnx",
+      "size_gb": 0.06,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx",
+      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx.json"
+    },
+    {
+      "id": "ramona",
+      "lang": "de",
+      "display_name": "German - Ramona (Female, Fast)",
+      "builtin_in_router": true,
+      "file": "de_DE-ramona-low.onnx",
+      "size_gb": 0.06,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/ramona/low/de_DE-ramona-low.onnx",
+      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/ramona/low/de_DE-ramona-low.onnx.json"
+    },
+    {
+      "id": "thorsten",
+      "lang": "de",
+      "display_name": "German - Thorsten (Male, High)",
+      "builtin_in_router": true,
+      "file": "de_DE-thorsten-high.onnx",
+      "size_gb": 0.11,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx",
+      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx.json"
+    },
+    {
+      "id": "lila",
+      "lang": "de",
+      "display_name": "German - Lila (Female, High)",
+      "builtin_in_router": true,
+      "file": "de_DE-lila_hokuspokus-high.onnx",
+      "size_gb": 0.11,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/mahihossain/lila-piper-voices-de/resolve/main/de_DE-lila_hokuspokus-high.onnx",
+      "json_url": "https://huggingface.co/mahihossain/lila-piper-voices-de/resolve/main/de_DE-lila_hokuspokus-high.onnx.json"
+    },
+    {
+      "id": "antalia",
+      "lang": "tr",
+      "display_name": "Turkish - Antalia (Female, Medium)",
+      "builtin_in_router": true,
+      "file": "tr_TR-antalia-medium.onnx",
+      "size_gb": 0.06,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/ozgurguler/piper-tr-antalia-medium/resolve/main/tr_TR-antalia-medium.onnx",
+      "json_url": "https://huggingface.co/ozgurguler/piper-tr-antalia-medium/resolve/main/tr_TR-antalia-medium.onnx.json"
+    },
+    {
+      "id": "fettah",
+      "lang": "tr",
+      "display_name": "Turkish - Fettah (Male, Medium)",
+      "builtin_in_router": true,
+      "file": "tr_TR-fettah-medium.onnx",
+      "size_gb": 0.06,
+      "source": "manual_or_community",
+      "onnx_url": "",
+      "json_url": "",
+      "note": "Removed from upstream rhasspy/piper-voices; tts-router falls back to tr_TR-antalia-medium when absent."
+    },
+    {
+      "id": "davefx",
+      "lang": "es",
+      "display_name": "Spanish - DaveFX (Male, Medium)",
+      "builtin_in_router": false,
+      "file": "es_ES-davefx-medium.onnx",
+      "size_gb": 0.06,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx",
+      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json"
+    },
+    {
+      "id": "siwis",
+      "lang": "fr",
+      "display_name": "French - Siwis (Female, Medium)",
+      "builtin_in_router": false,
+      "file": "fr_FR-siwis-medium.onnx",
+      "size_gb": 0.06,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx",
+      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json"
+    },
+    {
+      "id": "paola",
+      "lang": "it",
+      "display_name": "Italian - Paola (Female, Medium)",
+      "builtin_in_router": false,
+      "file": "it_IT-paola-medium.onnx",
+      "size_gb": 0.06,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/it/it_IT/paola/medium/it_IT-paola-medium.onnx",
+      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/it/it_IT/paola/medium/it_IT-paola-medium.onnx.json"
+    },
+    {
+      "id": "gosia",
+      "lang": "pl",
+      "display_name": "Polish - Gosia (Female, Medium)",
+      "builtin_in_router": false,
+      "file": "pl_PL-gosia-medium.onnx",
+      "size_gb": 0.06,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/pl/pl_PL/gosia/medium/pl_PL-gosia-medium.onnx",
+      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/pl/pl_PL/gosia/medium/pl_PL-gosia-medium.onnx.json"
+    },
+    {
+      "id": "pim",
+      "lang": "nl",
+      "display_name": "Dutch - Pim (Male, Medium)",
+      "builtin_in_router": false,
+      "file": "nl_NL-pim-medium.onnx",
+      "size_gb": 0.06,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/nl/nl_NL/pim/medium/nl_NL-pim-medium.onnx",
+      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/nl/nl_NL/pim/medium/nl_NL-pim-medium.onnx.json"
+    },
+    {
+      "id": "faber",
+      "lang": "pt",
+      "display_name": "Portuguese (BR) - Faber (Male, Medium)",
+      "builtin_in_router": false,
+      "file": "pt_BR-faber-medium.onnx",
+      "size_gb": 0.06,
+      "source": "huggingface",
+      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx",
+      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json"
+    }
+  ],
+  "comfyui_runtime": {
+    "comfyui_commit": "08915eed4d82ef3503c78de6613f2e82faa5a8c0",
+    "gguf_commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a",
+    "mmaudio_commit": "8eaeb72edc3aaf2059b57f2d96a1f6f689f19ae2"
+  },
+  "comfyui_pipelines": {
+    "z-image-gguf": {
+      "min_vram_gb": 8,
+      "min_ram_gb": 16,
+      "best_for": "Fast 8-step 1024x1024 image generation on 8 GB GPUs (Q4_K_M GGUF)",
+      "workflow": "openwebui_z_image_turbo_gguf_api.json",
+      "assets": [
+        {
+          "rel_path": "unet/z-image-turbo-Q4_K_M.gguf",
+          "size_gb": 4.2,
+          "repo": "unsloth/Z-Image-Turbo-GGUF",
+          "url": "https://huggingface.co/unsloth/Z-Image-Turbo-GGUF/resolve/main/z-image-turbo-Q4_K_M.gguf"
+        },
+        {
+          "rel_path": "text_encoders/qwen_3_4b.safetensors",
+          "size_gb": 7.49,
+          "repo": "Comfy-Org/z_image_turbo",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors"
+        },
+        {
+          "rel_path": "vae/ae.safetensors",
+          "size_gb": 0.31,
+          "repo": "Comfy-Org/z_image_turbo",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors"
+        }
+      ]
+    },
+    "chroma": {
+      "min_vram_gb": 8,
+      "min_ram_gb": 16,
+      "best_for": "High-detail 20-step image generation with negative prompt support (8 GB+)",
+      "workflow": "openwebui_chroma1_hd_api.json",
+      "assets": [
+        {
+          "rel_path": "unet/Chroma1-HD-Q4_K_M.gguf",
+          "size_gb": 5.18,
+          "repo": "silveroxides/Chroma1-HD-GGUF",
+          "url": "https://huggingface.co/silveroxides/Chroma1-HD-GGUF/resolve/main/Chroma1-HD-Q4_K_M.gguf"
+        },
+        {
+          "rel_path": "text_encoders/t5xxl_fp8_e4m3fn_scaled.safetensors",
+          "size_gb": 4.8,
+          "repo": "comfyanonymous/flux_text_encoders",
+          "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn_scaled.safetensors"
+        },
+        {
+          "rel_path": "vae/ae.safetensors",
+          "size_gb": 0.31,
+          "repo": "Comfy-Org/z_image_turbo",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors"
+        }
+      ]
+    },
+    "z-image": {
+      "min_vram_gb": 12,
+      "min_ram_gb": 16,
+      "best_for": "Fastest full-precision BF16 8-step image generation (~13.6 s on RTX 4070 SUPER)",
+      "workflow": "openwebui_z_image_turbo_api.json",
+      "assets": [
+        {
+          "rel_path": "diffusion_models/z_image_turbo_bf16.safetensors",
+          "size_gb": 11.46,
+          "repo": "Comfy-Org/z_image_turbo",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_bf16.safetensors"
+        },
+        {
+          "rel_path": "text_encoders/qwen_3_4b.safetensors",
+          "size_gb": 7.49,
+          "repo": "Comfy-Org/z_image_turbo",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors"
+        },
+        {
+          "rel_path": "vae/ae.safetensors",
+          "size_gb": 0.31,
+          "repo": "Comfy-Org/z_image_turbo",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors"
+        }
+      ]
+    },
+    "qwen-edit": {
+      "min_vram_gb": 12,
+      "min_ram_gb": 32,
+      "best_for": "Instruction-based 4-step image editing (~49.5 s on 12 GB)",
+      "workflow": "openwebui_qwen_image_edit_api.json",
+      "assets": [
+        {
+          "rel_path": "unet/Qwen_Image_Edit-Q4_K_M.gguf",
+          "size_gb": 12.17,
+          "repo": "QuantStack/Qwen-Image-Edit-GGUF",
+          "url": "https://huggingface.co/QuantStack/Qwen-Image-Edit-GGUF/resolve/main/Qwen_Image_Edit-Q4_K_M.gguf"
+        },
+        {
+          "rel_path": "loras/Qwen-Image-Edit-Lightning-4steps-V1.0.safetensors",
+          "size_gb": 1.58,
+          "repo": "lightx2v/Qwen-Image-Lightning",
+          "url": "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main/Qwen-Image-Edit-Lightning-4steps-V1.0.safetensors"
+        },
+        {
+          "rel_path": "text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+          "size_gb": 8.74,
+          "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
+        },
+        {
+          "rel_path": "vae/qwen_image_vae.safetensors",
+          "size_gb": 0.24,
+          "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors"
+        }
+      ]
+    },
+    "wan-video": {
+      "min_vram_gb": 12,
+      "min_ram_gb": 32,
+      "best_for": "5-second 960x544 text-to-video + synchronized 44.1 kHz audio (~241 s on 12 GB + 32 GB RAM)",
+      "workflow": "openwebui_wan22_14b_video_api.json",
+      "assets": [
+        {
+          "rel_path": "unet/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf",
+          "size_gb": 8.99,
+          "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+          "url": "https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF/resolve/main/HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
+        },
+        {
+          "rel_path": "unet/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
+          "size_gb": 8.99,
+          "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+          "url": "https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF/resolve/main/LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf"
+        },
+        {
+          "rel_path": "loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+          "size_gb": 1.14,
+          "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors"
+        },
+        {
+          "rel_path": "loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+          "size_gb": 1.14,
+          "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors"
+        },
+        {
+          "rel_path": "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "size_gb": 6.27,
+          "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+        },
+        {
+          "rel_path": "vae/wan_2.1_vae.safetensors",
+          "size_gb": 0.24,
+          "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors"
+        },
+        {
+          "rel_path": "mmaudio/mmaudio_large_44k_v2_fp16.safetensors",
+          "size_gb": 1.92,
+          "repo": "Kijai/MMAudio_safetensors",
+          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/mmaudio_large_44k_v2_fp16.safetensors"
+        },
+        {
+          "rel_path": "mmaudio/apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors",
+          "size_gb": 1.84,
+          "repo": "Kijai/MMAudio_safetensors",
+          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors"
+        },
+        {
+          "rel_path": "mmaudio/mmaudio_vae_44k_fp16.safetensors",
+          "size_gb": 0.57,
+          "repo": "Kijai/MMAudio_safetensors",
+          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/mmaudio_vae_44k_fp16.safetensors"
+        },
+        {
+          "rel_path": "mmaudio/mmaudio_synchformer_fp16.safetensors",
+          "size_gb": 0.44,
+          "repo": "Kijai/MMAudio_safetensors",
+          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/mmaudio_synchformer_fp16.safetensors"
+        },
+        {
+          "rel_path": "mmaudio/nvidia/bigvgan_v2_44khz_128band_512x/bigvgan_generator.pt",
+          "size_gb": 0.45,
+          "repo": "nvidia/bigvgan_v2_44khz_128band_512x",
+          "url": "https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x/resolve/main/bigvgan_generator.pt"
+        },
+        {
+          "rel_path": "mmaudio/nvidia/bigvgan_v2_44khz_128band_512x/config.json",
+          "size_gb": 0.01,
+          "repo": "nvidia/bigvgan_v2_44khz_128band_512x",
+          "url": "https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x/resolve/main/config.json"
+        }
+      ]
+    }
+  }
+}

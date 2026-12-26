@@ -392,3 +392,27 @@ def test_workspace_crud_and_re2_linear_time_safety(mcp_mod, monkeypatch: pytest.
 
     monkeypatch.setattr(Path, "open", fail_open)
     assert mcp_mod.read_workspace_file("dir/hello.txt").startswith("Error:")
+
+
+def test_resolve_public_target_blocks_non_http_ports_and_fritz_suffix(mcp_mod):
+    with pytest.raises(ValueError, match="Blocked destination port"):
+        mcp_mod._resolve_public_target("https://example.com:22/")
+    fritz_url = "https://" + "router" + ".fritz.box/"
+    with pytest.raises(ValueError, match="Blocked local/internal domain"):
+        mcp_mod._resolve_public_target(fritz_url)
+    with pytest.raises(ValueError, match="Blocked local/internal domain"):
+        mcp_mod._resolve_public_target("http://app.localhost/")
+
+
+def test_get_current_datetime_respects_tz_env_and_pinned_request_builds_valid_httpx_request(mcp_mod, monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    dt = mcp_mod.get_current_datetime()
+    assert dt["timezone"] == "UTC"
+
+    import urllib.parse
+
+    parsed = urllib.parse.urlsplit("https://example.com/docs?q=1")
+    pinned_url, headers, extensions = mcp_mod._build_pinned_request(parsed, "93.184.216.34", 443)
+    req = httpx.Request("GET", pinned_url, headers=headers, extensions=extensions)
+    assert req.headers["host"] == "example.com"
+    assert req.extensions["sni_hostname"] == "example.com"

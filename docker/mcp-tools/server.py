@@ -34,7 +34,8 @@ ALLOWED_CONTENT_PREFIXES = (
     "application/atom+xml",
 )
 HTML_CONTENT_PREFIXES = ("text/html", "application/xhtml+xml")
-BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".lan", ".home.arpa", ".home")
+BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".lan", ".home.arpa", ".home", ".fritz.box", ".localhost")
+ALLOWED_HTTP_PORTS = frozenset({80, 443, 8080, 8443})
 
 mcp = FastMCP(
     name="Local Workspace & Utility MCP",
@@ -84,6 +85,8 @@ def _resolve_public_target(raw_url: str) -> tuple[urllib.parse.SplitResult, list
         raise ValueError(f"Blocked local/internal domain: {hostname}")
 
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if port not in ALLOWED_HTTP_PORTS:
+        raise ValueError(f"Blocked destination port {port}; only {sorted(ALLOWED_HTTP_PORTS)} are allowed.")
 
     # Reject literal non-public IPs before invoking DNS resolution.
     try:
@@ -140,16 +143,17 @@ def _build_pinned_request(
 
 
 @mcp.tool()
-def get_current_datetime(timezone: str = "Europe/Berlin") -> dict:
+def get_current_datetime(timezone: str | None = None) -> dict:
     """Return the current date, time, weekday, and ISO calendar week."""
+    tz_name = (timezone or os.environ.get("TZ", "UTC")).strip() or "UTC"
     try:
-        tz = ZoneInfo(timezone)
+        tz = ZoneInfo(tz_name)
     except (ZoneInfoNotFoundError, ValueError, KeyError):
-        return {"error": f"Invalid timezone: {timezone}"}
+        return {"error": f"Invalid timezone: {tz_name}"}
     now = datetime.datetime.now(tz)
     iso = now.isocalendar()
     return {
-        "timezone": timezone,
+        "timezone": tz_name,
         "iso": now.isoformat(timespec="seconds"),
         "date": now.strftime("%d.%m.%Y"),
         "time": now.strftime("%H:%M:%S"),

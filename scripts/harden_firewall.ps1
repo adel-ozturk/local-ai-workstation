@@ -1,7 +1,11 @@
 #Requires -RunAsAdministrator
 param(
     [string]$LanSubnet = '192.168.1.0/24',
-    [switch]$AllowAllPrivateInterfaces
+    [int]$WebUiPort = 3000,
+    [switch]$LocalhostOnly,
+    [switch]$AllowAllPrivateInterfaces,
+    [string]$SetInterfacePrivate = '',
+    [string]$TrustRootCaPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -64,7 +68,13 @@ function Get-InverseIpv4Ranges([string[]]$Cidrs) {
     return $ranges.ToArray()
 }
 
-Write-Host "=== Applying Windows Firewall rules (port 3000 -> $LanSubnet, backends -> WSL2 only) ===" -ForegroundColor Cyan
+$portScopeLabel = if ($LocalhostOnly) { "port $WebUiPort -> localhost only" } else { "port $WebUiPort -> $LanSubnet" }
+Write-Host "=== Applying Windows Firewall rules ($portScopeLabel, backends -> WSL2 only) ===" -ForegroundColor Cyan
+
+if (-not [string]::IsNullOrWhiteSpace($SetInterfacePrivate)) {
+    Set-NetConnectionProfile -InterfaceAlias $SetInterfacePrivate -NetworkCategory Private
+    Write-Host "[OK] Switched network interface '$SetInterfacePrivate' to Private profile" -ForegroundColor Green
+}
 
 # 1. Disable overly broad default "Query User" inbound Allow rules matched by executable path
 #    (avoids disabling unrelated local Python dev servers).
@@ -73,6 +83,7 @@ $targetExePatterns = @(
     '*com.docker.backend.exe',
     '*llama-server.exe',
     '*\ComfyUI\.venv\*python*.exe',
+    '*\ComfyUI-app\.venv\*python*.exe',
     '*\comfyui\.venv\*python*.exe',
     '*\uv\python\*python*.exe'
 )
@@ -91,11 +102,12 @@ foreach ($rule in $openRules) {
 # 2. Remove previous rules created by this script (including legacy KI-Setup:* prefix) for idempotency.
 Get-NetFirewallRule -DisplayName 'KI-Setup:*', 'AI-Stack:*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 
-# 3. Allow loopback + standard WSL2/Hyper-V ranges plus any active vEthernet subnet.
-$wslSubnets = @('127.0.0.1/32', '172.16.0.0/12', '192.168.65.0/24', '192.168.112.0/20')
-$vEthIps = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
+# 3. Allow loopback + active WSL2/Hyper-V vEthernet subnets only (avoids opening all of 172.16.0.0/12 to VPN/virtual NICs).
+$vEthIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
     $_.InterfaceAlias -like 'vEthernet*'
-}
+})
+$vEthAliases = @($vEthIps | Select-Object -ExpandProperty InterfaceAlias -Unique)
+$vEthSubnets = New-Object System.Collections.Generic.List[string]
 foreach ($ip in $vEthIps) {
     $ipBytes = ([System.Net.IPAddress]::Parse($ip.IPAddress)).GetAddressBytes()
     $maskInt = [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - $ip.PrefixLength))
@@ -103,27 +115,36 @@ foreach ($ip in $vEthIps) {
     [Array]::Reverse($maskBytes)
     $netBytes = for ($i = 0; $i -lt 4; $i++) { $ipBytes[$i] -band $maskBytes[$i] }
     $cidr = "$(($netBytes -join '.'))/$($ip.PrefixLength)"
-    if ($wslSubnets -notcontains $cidr) {
-        $wslSubnets += $cidr
+    if (-not $vEthSubnets.Contains($cidr)) {
+        $vEthSubnets.Add($cidr)
     }
 }
-Write-Host "[INFO] Allowed loopback/WSL2 subnets: $($wslSubnets -join ', ')" -ForegroundColor DarkCyan
+$wslSubnets = if ($vEthSubnets.Count -gt 0) {
+    @('127.0.0.1/32', '192.168.65.0/24') + $vEthSubnets.ToArray()
+} else {
+    Write-Host "[WARN] No active vEthernet (WSL2) adapter found yet; falling back to default WSL2 CIDRs (re-run harden_firewall.ps1 once Docker/WSL2 is running to lock strictly to the active vEthernet /20 subnet)." -ForegroundColor Yellow
+    @('127.0.0.1/32', '172.16.0.0/12', '192.168.65.0/24', '192.168.112.0/20')
+}
+Write-Host "[INFO] Allowed loopback/WSL2 subnets: $($wslSubnets -join ', ') (vEthernet interfaces: $(if ($vEthAliases.Count -gt 0) { $vEthAliases -join ', ' } else { 'none-detected-yet' }))" -ForegroundColor DarkCyan
 
 # 4. Allow Docker Desktop backend traffic from loopback/WSL2 only.
-$dockerExe = 'C:\Program Files\Docker\Docker\resources\com.docker.backend.exe'
+$dockerExe = Join-Path $env:ProgramFiles 'Docker\Docker\resources\com.docker.backend.exe'
 if (Test-Path $dockerExe) {
-    New-NetFirewallRule `
-        -DisplayName 'AI-Stack: Allow Docker Backend (WSL2 Internal)' `
-        -Direction Inbound `
-        -Action Allow `
-        -Program $dockerExe `
-        -Profile Any `
-        -RemoteAddress $wslSubnets | Out-Null
+    $dockerRuleParams = @{
+        DisplayName   = 'AI-Stack: Allow Docker Backend (WSL2 Internal)'
+        Direction     = 'Inbound'
+        Action        = 'Allow'
+        Program       = $dockerExe
+        Profile       = 'Any'
+        RemoteAddress = $wslSubnets
+    }
+    if ($vEthAliases.Count -gt 0) { $dockerRuleParams["InterfaceAlias"] = $vEthAliases }
+    New-NetFirewallRule @dockerRuleParams | Out-Null
     Write-Host "[OK] Created: AI-Stack: Allow Docker Backend (WSL2 Internal)" -ForegroundColor Green
 }
 
-# 5. Host backends (Ollama 11434, ComfyUI 8188, llama-server 8085): loopback and WSL2 only.
-#    Compute the inverse block ranges dynamically from $wslSubnets so dynamic vEthernet subnets are never blocked.
+# 5. Host backends (Ollama 11434, ComfyUI 8188, llama-server 8085): loopback and active WSL2 vEthernet only.
+#    Compute the inverse block ranges dynamically from $wslSubnets so active vEthernet subnets are never blocked.
 $blockedNonDockerRanges = Get-InverseIpv4Ranges $wslSubnets
 $blockedNonLoopbackIpv6 = '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'
 
@@ -134,13 +155,13 @@ foreach ($svc in @(
 )) {
     foreach ($proto in @('TCP', 'UDP')) {
         New-NetFirewallRule `
-            -DisplayName "AI-Stack: Block $($svc.Name) $($svc.Port) (Physical $proto)" `
+            -DisplayName "AI-Stack: Block $($svc.Name) $($svc.Port) (Physical/VPN $proto)" `
             -Direction Inbound `
             -Action Block `
             -Protocol $proto `
             -LocalPort $svc.Port `
             -Profile Any `
-            -InterfaceType Wired, Wireless | Out-Null
+            -InterfaceType Wired, Wireless, RemoteAccess | Out-Null
 
         New-NetFirewallRule `
             -DisplayName "AI-Stack: Block $($svc.Name) $($svc.Port) (Non-Docker/VPN $proto)" `
@@ -162,57 +183,102 @@ foreach ($svc in @(
     }
 
     New-NetFirewallRule `
-        -DisplayName "AI-Stack: Allow $($svc.Name) $($svc.Port) (WSL2/Docker)" `
+        -DisplayName "AI-Stack: Allow $($svc.Name) $($svc.Port) (Loopback)" `
         -Direction Inbound `
         -Action Allow `
         -Protocol TCP `
         -LocalPort $svc.Port `
         -Profile Any `
-        -RemoteAddress $wslSubnets | Out-Null
+        -RemoteAddress '127.0.0.1/32' | Out-Null
 
-    Write-Host "[OK] Restricted $($svc.Name) port $($svc.Port) to loopback and WSL2 subnets (IPv6 non-loopback blocked)" -ForegroundColor Green
+    $allowParams = @{
+        DisplayName   = "AI-Stack: Allow $($svc.Name) $($svc.Port) (WSL2/Docker)"
+        Direction     = 'Inbound'
+        Action        = 'Allow'
+        Protocol      = 'TCP'
+        LocalPort     = $svc.Port
+        Profile       = 'Any'
+        RemoteAddress = $wslSubnets
+    }
+    if ($vEthAliases.Count -gt 0) { $allowParams["InterfaceAlias"] = $vEthAliases }
+    New-NetFirewallRule @allowParams | Out-Null
+
+    Write-Host "[OK] Restricted $($svc.Name) port $($svc.Port) to loopback and active WSL2 vEthernet (physical/VPN/IPv6 blocked)" -ForegroundColor Green
 }
 
-# 6. Caddy HTTPS/HTTP3 entry point (port 3000 TCP + UDP): Private profile and $LanSubnet only.
-$blockedNonLanRanges = Get-InverseIpv4Ranges @($LanSubnet)
-$lanInterfaces = if ($AllowAllPrivateInterfaces) { 'Any' } else { @('Wired', 'Wireless') }
-foreach ($proto in @('TCP', 'UDP')) {
-    New-NetFirewallRule `
-        -DisplayName "AI-Stack: Allow Open WebUI 3000 (LAN Private $proto)" `
-        -Direction Inbound `
-        -Action Allow `
-        -Protocol $proto `
-        -LocalPort 3000 `
-        -Profile Private `
-        -InterfaceType $lanInterfaces `
-        -RemoteAddress $LanSubnet | Out-Null
+# 6. Open WebUI / Caddy entry point (port $WebUiPort TCP + UDP).
+if ($LocalhostOnly) {
+    $blockedNonLoopbackIpv4 = Get-InverseIpv4Ranges @()
+    foreach ($proto in @('TCP', 'UDP')) {
+        New-NetFirewallRule `
+            -DisplayName "AI-Stack: Block Open WebUI $WebUiPort (Non-Loopback IPv4 $proto)" `
+            -Direction Inbound `
+            -Action Block `
+            -Protocol $proto `
+            -LocalPort $WebUiPort `
+            -Profile Any `
+            -RemoteAddress $blockedNonLoopbackIpv4 | Out-Null
 
-    New-NetFirewallRule `
-        -DisplayName "AI-Stack: Block Open WebUI 3000 (Public & Domain $proto)" `
-        -Direction Inbound `
-        -Action Block `
-        -Protocol $proto `
-        -LocalPort 3000 `
-        -Profile @('Public', 'Domain') `
-        -RemoteAddress Any | Out-Null
+        New-NetFirewallRule `
+            -DisplayName "AI-Stack: Block Open WebUI $WebUiPort (Non-Loopback IPv6 $proto)" `
+            -Direction Inbound `
+            -Action Block `
+            -Protocol $proto `
+            -LocalPort $WebUiPort `
+            -Profile Any `
+            -RemoteAddress $blockedNonLoopbackIpv6 | Out-Null
+    }
+    Write-Host "[OK] Firewall rules applied (port $WebUiPort -> localhost only, ports 11434/8188/8085 -> WSL2 only, non-loopback IPv6 blocked)." -ForegroundColor Green
+} else {
+    $blockedNonLanRanges = Get-InverseIpv4Ranges @($LanSubnet)
+    $lanInterfaces = if ($AllowAllPrivateInterfaces) { 'Any' } else { @('Wired', 'Wireless') }
+    foreach ($proto in @('TCP', 'UDP')) {
+        New-NetFirewallRule `
+            -DisplayName "AI-Stack: Allow Open WebUI $WebUiPort (LAN Private $proto)" `
+            -Direction Inbound `
+            -Action Allow `
+            -Protocol $proto `
+            -LocalPort $WebUiPort `
+            -Profile Private `
+            -InterfaceType $lanInterfaces `
+            -RemoteAddress $LanSubnet | Out-Null
 
-    New-NetFirewallRule `
-        -DisplayName "AI-Stack: Block Open WebUI 3000 (Non-LAN/VPN $proto)" `
-        -Direction Inbound `
-        -Action Block `
-        -Protocol $proto `
-        -LocalPort 3000 `
-        -Profile Private `
-        -RemoteAddress $blockedNonLanRanges | Out-Null
+        New-NetFirewallRule `
+            -DisplayName "AI-Stack: Block Open WebUI $WebUiPort (Public & Domain $proto)" `
+            -Direction Inbound `
+            -Action Block `
+            -Protocol $proto `
+            -LocalPort $WebUiPort `
+            -Profile @('Public', 'Domain') `
+            -RemoteAddress Any | Out-Null
 
-    New-NetFirewallRule `
-        -DisplayName "AI-Stack: Block Open WebUI 3000 (Non-Loopback IPv6 $proto)" `
-        -Direction Inbound `
-        -Action Block `
-        -Protocol $proto `
-        -LocalPort 3000 `
-        -Profile Any `
-        -RemoteAddress $blockedNonLoopbackIpv6 | Out-Null
+        New-NetFirewallRule `
+            -DisplayName "AI-Stack: Block Open WebUI $WebUiPort (Non-LAN/VPN $proto)" `
+            -Direction Inbound `
+            -Action Block `
+            -Protocol $proto `
+            -LocalPort $WebUiPort `
+            -Profile Private `
+            -RemoteAddress $blockedNonLanRanges | Out-Null
+
+        New-NetFirewallRule `
+            -DisplayName "AI-Stack: Block Open WebUI $WebUiPort (Non-Loopback IPv6 $proto)" `
+            -Direction Inbound `
+            -Action Block `
+            -Protocol $proto `
+            -LocalPort $WebUiPort `
+            -Profile Any `
+            -RemoteAddress $blockedNonLoopbackIpv6 | Out-Null
+    }
+    Write-Host "[OK] Firewall rules applied (port $WebUiPort -> $LanSubnet, ports 11434/8188/8085 -> WSL2 only, non-loopback IPv6 blocked)." -ForegroundColor Green
 }
 
-Write-Host "[OK] Firewall rules applied (port 3000 -> $LanSubnet, ports 11434/8188/8085 -> WSL2 only, non-loopback IPv6 blocked)." -ForegroundColor Green
+# 7. Optional local Caddy Root CA trust inside the same elevated run.
+if (-not [string]::IsNullOrWhiteSpace($TrustRootCaPath)) {
+    if (Test-Path -LiteralPath $TrustRootCaPath) {
+        Import-Certificate -FilePath $TrustRootCaPath -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
+        Write-Host "[OK] Imported local Root CA into Cert:\LocalMachine\Root: $TrustRootCaPath" -ForegroundColor Green
+    } else {
+        Write-Host "[WARN] TrustRootCaPath not found: $TrustRootCaPath" -ForegroundColor Yellow
+    }
+}

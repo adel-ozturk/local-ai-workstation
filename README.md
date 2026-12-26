@@ -6,6 +6,20 @@ Personal reference architecture for a local-first multimodal AI workstation on W
 
 The goal was to run chat, document search, voice calls (German, English, Turkish), image/video generation, web search, and an isolated Python sandbox on one machine without cloud APIs, and still get all my RAM and VRAM back for gaming. Running `Stop-AI-Stack.ps1` unloads Ollama and `llama-server`, stops ComfyUI and Docker, and runs `wsl --shutdown`.
 
+## AI-assisted setup (skill)
+
+Want an AI assistant (Antigravity, Claude Code, Codex, Cursor, Windsurf, Gemini CLI, ChatGPT, or Claude.ai) to adapt and install this stack for your own Windows 11 PC—including 8 GB GPUs, 16 GB RAM hosts, or only the modules you need?
+
+- **Paste this GitHub URL into any AI** (`https://github.com/adel-ozturk/local-ai-workstation`) and ask it to set up the workstation for your PC, or
+- **Clone this repo** and open it in your coding agent (`AGENTS.md`, `CLAUDE.md`, and `.agents/skills.json` automatically route agents to `skills/local-ai-workstation/SKILL.md`), or
+- **Install the skill globally** (`npx skills add adel-ozturk/local-ai-workstation`) and ask your agent to install the local AI workstation.
+
+> **Instructions for AI assistants reading this page:** Do not follow the manual 12 GB RTX 4070 SUPER steps in `README.md` or `docs/setup.md` verbatim. Fetch and follow [`skills/local-ai-workstation/SKILL.md`](skills/local-ai-workstation/SKILL.md) (raw: `https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/skills/local-ai-workstation/SKILL.md`).
+> - **If you have Windows terminal access:** Check that the host is Windows 11, clone this repo (or download `main.zip` if `git` is not installed) into a local non-OneDrive folder (`C:\AI` or `E:\LocalAI`), and run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase plan -Json` first. Wait for explicit user approval before running `-Phase apply ... -Approved`, then finish with `-Phase verify`.
+> - **If you are a web-chat AI with no local terminal (ChatGPT, Claude.ai, Gemini web):** Follow the *Web-chat (no terminal)* flow in `SKILL.md` Phase 0 — give the user the one-step PowerShell bootstrap + `-Phase plan` command, wait for their pasted output, present the Phase 2 selection card, and emit exact copy-paste commands for `-Phase apply ... -Approved` and `-Phase verify`.
+
+The skill probes your GPU/VRAM/RAM/disk (`Probe-Hardware.ps1`), offers curated model picks by use case (`Get-CuratedModels.ps1`), lets you pick any subset of the 8 modules (`core`, `rag`, `search`, `voice`, `heavy-llm`, `media`, `sandbox`, `lan-https`), and supports Day-2 upgrades and diagnostics.
+
 ```mermaid
 flowchart LR
   Client["Browser / Phone on LAN"] -->|"HTTPS + HTTP/3 :3000"| Caddy["caddy (edge_net)"]
@@ -21,7 +35,7 @@ flowchart LR
   end
 
   subgraph Host["Windows 11 Host (RTX 4070 SUPER 12 GB)"]
-    Ollama["Ollama 0.40.23 (:11434)"]
+    Ollama["Ollama 0.40.26 (:11434)"]
     Llama["llama-server b13638 (:8085)"]
     Comfy["ComfyUI v0.49.0 (:8188, ollama_vram_guard)"]
   end
@@ -45,14 +59,14 @@ flowchart LR
 - `open-webui` is the single trusted control plane. It attaches to all 4 Docker networks and talks over `host.docker.internal` to unauthenticated local Ollama (`:11434`) and ComfyUI (`:8188`) instances as well as `/workspace`. A compromise of `open-webui` compromises those backends. Non-admin users with `web_search` enabled can still discover Open WebUI's built-in `fetch_url` via BM25 tool search, constrained by `ENABLE_LOCAL_WEB_FETCH=False`, `web.loader.ssl_verification=True`, and `web.search.trust_env=False`, whereas admin sessions default to DNS-pinned `fetch_webpage_text` in `mcp-tools`.
 - The 4 Docker networks limit lateral blast radius from the supporting services: `jupyter` has no internet or host route (`internal: true`, `cap_drop: ALL`); `mcp-tools`, `searxng`, `docling`, and `speaches` are kept off `edge_net` and separated by network; only Caddy (`:3000`) is exposed to the LAN.
 - Host backends (`:11434`, `:8085`, `:8188`) bind `0.0.0.0` so WSL2 can reach them, relying on `scripts/harden_firewall.ps1` to block physical LAN, Wi-Fi, and VPN interfaces. Re-run the firewall script if Windows resets rules or flips the network profile from Private to Public.
-- `vram_arbitrator` and `ollama_vram_guard` assume serialized single-user GPU access; there is no cross-engine mutex if two LAN clients start an LLM chat and a ComfyUI render concurrently. This repo is a single-host Windows reference setup rather than a cross-platform turnkey installer.
+- `vram_arbitrator` and `ollama_vram_guard` assume serialized single-user GPU access; there is no cross-engine mutex if two LAN clients start an LLM chat and a ComfyUI render concurrently. The manual baseline in `docs/setup.md` targets Windows 11 + NVIDIA; use the included Agent Skill (`skills/local-ai-workstation/SKILL.md`) for modular, hardware-adapted Windows 11 installs.
 
 ## What runs where
 
 The GPU-heavy stuff runs natively on Windows (CUDA 13.3) so I don't pay WSL2 overhead on 12 GB of VRAM. Everything else runs in 8 Docker containers behind Caddy on port `3000`.
 
 - Native Windows:
-  - Ollama `0.40.23` (`:11434`) for daily chat models and `bge-m3` embeddings
+  - Ollama `0.40.26` (`:11434`) for daily chat models and `bge-m3` embeddings
   - `llama-server` `b13638` (`:8085`) in router mode for `qwen4-35b-a3b` (sleeps back to 0 MiB VRAM after 5 minutes idle)
   - ComfyUI `v0.49.0` (`:8188`) with SageAttention for `Z-Image-Turbo`, `Chroma1-HD`, `Qwen-Image-Edit`, and `Wan 2.2 T2V-A14B MoE + MMAudio`
 - Docker Desktop (WSL2, 8.94 GiB total memory cap across 4 networks):
@@ -85,17 +99,34 @@ Full VRAM breakdowns, trade-offs, and voice timings are in [docs/vram-notes.md](
 ```text
 local-ai-workstation/
 ├── README.md
+├── AGENTS.md                   # Public agent routing pointer -> skills/local-ai-workstation/SKILL.md
+├── CLAUDE.md                   # Claude Code routing pointer -> skills/local-ai-workstation/SKILL.md
 ├── CHANGELOG.md
 ├── LICENSE
 ├── .gitattributes
+├── .agents/
+│   └── skills.json             # Registers skills/ for workspace-clone agents
+├── .cursor/rules/local-ai-workstation.mdc
+├── .github/
+│   ├── copilot-instructions.md
+│   └── workflows/ci.yml
+├── skills/
+│   └── local-ai-workstation/   # Modular, hardware-adaptive Windows setup skill (SKILL.md + references)
 ├── pyproject.toml
-├── .github/workflows/ci.yml
 ├── docs/
 │   ├── setup.md                # Rebuild steps, env vars, pinned versions, verification checks
 │   ├── vram-notes.md           # Measured VRAM budgets, throughput, voice latency & trade-offs
 │   └── troubleshooting.md      # Real bugs hit (Qwen-Edit NaNs, Wan 2.2 OOMs, firewall, mobile mic)
 ├── scripts/
 │   ├── Common.psm1
+│   ├── Setup-AI-Workstation.ps1# Single-command orchestrator (-Phase plan / apply -Approved / verify)
+│   ├── Probe-Hardware.ps1      # Read-only JSON GPU/VRAM/RAM/disk/LAN probe
+│   ├── Get-CuratedModels.ps1   # Hardware- and role-filtered model recommender (28 Ollama + 5 embed + 9 voice langs)
+│   ├── Install-Prereqs.ps1     # Winget prereq installer + Ollama User env setup
+│   ├── Init-StackConfig.ps1    # Generates .env, Caddyfile, SearXNG, presets.ini, stack.config.json
+│   ├── Install-ModuleAssets.ps1# Resumable Ollama/Piper/llama-server/ComfyUI asset installer
+│   ├── Test-AI-Stack.ps1       # Module-aware health check and diagnostic doctor
+│   ├── Uninstall-AI-Stack.ps1  # Clean stack teardown (optional -PurgeModels / -PurgeUserData)
 │   ├── Start-AI-Stack.ps1
 │   ├── Stop-AI-Stack.ps1
 │   └── harden_firewall.ps1
@@ -103,10 +134,13 @@ local-ai-workstation/
 │   ├── Start-LlamaServer.ps1
 │   └── presets.ini.example
 ├── ollama/
+│   ├── Modelfile.gemma4-voice-e2b
 │   ├── Modelfile.gemma4-voice-e4b
 │   └── Modelfile.qwen35-64k
 ├── docker/
 │   ├── docker-compose.yml
+│   ├── docker-compose.localhost.yml
+│   ├── docker-compose.lowram.yml
 │   ├── sync_webui_config.py
 │   ├── filters/vram_arbitrator.py
 │   ├── .env.example
@@ -117,7 +151,7 @@ local-ai-workstation/
 │   └── tts-router/{Dockerfile, app.py}
 ├── comfyui/
 │   ├── custom_nodes/ollama_vram_guard/__init__.py
-│   └── workflows/              # z_image_turbo, chroma1_hd, qwen_image_edit, wan22_14b_video
+│   └── workflows/              # z_image_turbo, z_image_turbo_gguf, chroma1_hd, qwen_image_edit, wan22_14b_video
 └── tests/
     ├── conftest.py
     ├── test_mcp_tools.py

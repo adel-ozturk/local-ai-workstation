@@ -12,6 +12,11 @@ def test_modelfiles_do_not_self_reference():
     voice_mf = resolve_repo_path("ollama/Modelfile.gemma4-voice-e4b").read_text(encoding="utf-8")
     assert voice_mf.splitlines()[0].strip() == "FROM gemma4:e4b"
 
+    voice_e2b = resolve_repo_path("ollama/Modelfile.gemma4-voice-e2b").read_text(encoding="utf-8")
+    assert voice_e2b.splitlines()[0].strip() == "FROM gemma4:e2b"
+    assert "PARAMETER top_k 64" in voice_e2b
+    assert "SYSTEM " in voice_e2b
+
 
 def test_compose_uses_relative_mounts_healthchecks_and_fail_fast_secrets():
     compose = resolve_repo_path("docker/docker-compose.yml").read_text(encoding="utf-8")
@@ -26,6 +31,16 @@ def test_compose_uses_relative_mounts_healthchecks_and_fail_fast_secrets():
     assert "WEB_SEARCH_TRUST_ENV=False" in compose
     assert "read_only: true" in compose
     assert "healthcheck:" in compose
+    # Disableable env vars must use ${VAR-default} (no colon) so empty .env values stay empty.
+    for expr in (
+        "${CONTENT_EXTRACTION_ENGINE-docling}",
+        "${RAG_EMBEDDING_ENGINE-ollama}",
+        "${AUDIO_STT_ENGINE-openai}",
+        "${AUDIO_TTS_ENGINE-openai}",
+        "${RAG_RERANKING_MODEL-BAAI/bge-reranker-v2-m3}",
+        "${COMFYUI_PIPELINES-z-image,chroma,qwen-edit,wan-video}",
+    ):
+        assert expr in compose, f"Missing no-colon default {expr} in docker-compose.yml"
 
 
 def test_caddyfile_omits_one_year_hsts_under_tls_internal():
@@ -65,6 +80,7 @@ def test_scripts_use_common_module_and_isolate_secrets():
     llama_script = resolve_repo_path("llama-server/Start-LlamaServer.ps1").read_text(encoding="utf-8")
     assert "--api-key" not in llama_script
     assert "LLAMA_API_KEY" in llama_script
+    assert '`"$presetIni`"' in llama_script
 
 
 def test_firewall_script_dynamic_ranges_and_ipv6_block():
@@ -74,6 +90,7 @@ def test_firewall_script_dynamic_ranges_and_ipv6_block():
     assert "::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" in fw
     assert "Get-NetFirewallApplicationFilter" in fw
     assert "AI-Stack:" in fw
+    assert "ComfyUI-app" in fw
 
 
 def test_sync_script_loads_external_vram_arbitrator():
@@ -101,6 +118,41 @@ def test_dockerfiles_hardening_and_pinning():
 
     guard_py = resolve_repo_path("comfyui/custom_nodes/ollama_vram_guard/__init__.py").read_text(encoding="utf-8")
     assert "LLAMA_SERVER_KEY =" not in guard_py
+
+
+def test_open_webui_persists_hf_home_in_data_volume():
+    compose = resolve_repo_path("docker/docker-compose.yml").read_text(encoding="utf-8")
+    assert "HF_HOME=/app/backend/data/cache/huggingface" in compose
+
+
+def test_readme_supports_github_url_and_web_chat_ai():
+    readme = resolve_repo_path("README.md").read_text(encoding="utf-8")
+    assert "https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/skills/local-ai-workstation/SKILL.md" in readme
+    assert "Setup-AI-Workstation.ps1" in readme
+    assert "Web-chat" in readme or "web-chat" in readme
+    skill = resolve_repo_path("skills/local-ai-workstation/SKILL.md").read_text(encoding="utf-8")
+    assert "archive/refs/heads/main.zip" in skill
+    assert "Setup-AI-Workstation.ps1" in skill
+
+
+def test_ai_discovery_files_and_windows_ci_job():
+    for rel in (
+        "AGENTS.md",
+        "CLAUDE.md",
+        ".github/copilot-instructions.md",
+        ".cursor/rules/local-ai-workstation.mdc",
+        "scripts/Setup-AI-Workstation.ps1",
+    ):
+        p = resolve_repo_path(rel)
+        assert p.is_file(), f"Missing expected file: {rel}"
+        assert "Setup-AI-Workstation.ps1" in p.read_text(encoding="utf-8") or rel.endswith(".ps1")
+
+    setup_doc = resolve_repo_path("docs/setup.md").read_text(encoding="utf-8")
+    assert "Setup-AI-Workstation.ps1" in setup_doc.splitlines()[:10].__str__()
+
+    ci_yml = resolve_repo_path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "runs-on: windows-latest" in ci_yml
+    assert "powershell -NoProfile -ExecutionPolicy Bypass -File tests/test_scripts.ps1" in ci_yml
 
 
 def test_all_workflow_weights_documented_in_setup():
@@ -131,7 +183,58 @@ def test_templates_use_lf_line_endings():
         "docker/.env.example",
         "docker/searxng/settings.yml.example",
         "docker/docker-compose.yml",
+        "docker/docker-compose.localhost.yml",
+        "docker/docker-compose.lowram.yml",
     ):
         path = REPO_ROOT / rel
         if path.is_file():
             assert b"\r\n" not in path.read_bytes(), f"CRLF found in {rel}"
+
+
+def test_skill_package_and_catalog_invariants():
+    for agent_doc in ("AGENTS.md", "CLAUDE.md"):
+        doc_txt = resolve_repo_path(agent_doc).read_text(encoding="utf-8")
+        assert "skills/local-ai-workstation/SKILL.md" in doc_txt
+        assert "publish-github.ps1" not in doc_txt
+
+    skills_json = json.loads(resolve_repo_path(".agents/skills.json").read_text(encoding="utf-8"))
+    assert any(e.get("path") == "skills" for e in skills_json.get("entries", []))
+
+    skill_md = resolve_repo_path("skills/local-ai-workstation/SKILL.md").read_text(encoding="utf-8")
+    assert skill_md.startswith("---\n")
+    assert "name: local-ai-workstation" in skill_md
+    assert "description:" in skill_md
+
+    for ref in ("modules.md", "hardware-tiers.md", "model-guide.md", "model-catalog.json", "troubleshooting-playbook.md"):
+        assert f"./references/{ref}" in skill_md
+        resolve_repo_path(f"skills/local-ai-workstation/references/{ref}")
+
+    catalog = json.loads(
+        resolve_repo_path("skills/local-ai-workstation/references/model-catalog.json").read_text(encoding="utf-8")
+    )
+    assert catalog["schema_version"] == 2
+    assert {"ollama", "heavy_llm", "piper_voices", "comfyui_pipelines"}.issubset(catalog.keys())
+    model_tags = {m["tag"] for m in catalog["ollama"]["models"]}
+    embed_tags = {e["tag"] for e in catalog["ollama"]["embeddings"]}
+    assert len(model_tags) >= 25
+    assert len(embed_tags) >= 5
+    for tier_name, tier_cfg in catalog["ollama"]["tiers"].items():
+        for tag in tier_cfg["chat"]:
+            assert tag in model_tags, f"Tier {tier_name} chat tag {tag!r} missing from ollama.models"
+        assert tier_cfg["embed"] in embed_tags, f"Tier {tier_name} embed {tier_cfg['embed']!r} missing from ollama.embeddings"
+        for role_name, picks in tier_cfg["role_picks"].items():
+            for tag in picks:
+                assert tag in model_tags, f"Tier {tier_name} role {role_name} tag {tag!r} missing from ollama.models"
+    piper_langs = {v["lang"] for v in catalog["piper_voices"] if v.get("source") != "manual_or_community"}
+    assert {"en", "de", "tr", "es", "fr", "it", "pl", "nl", "pt"}.issubset(piper_langs)
+    for voice in catalog["piper_voices"]:
+        if voice.get("source") != "manual_or_community":
+            assert voice["onnx_url"].startswith("https://"), f"Piper voice {voice['id']} missing https URL"
+    for asset in catalog["heavy_llm"]["qwen4_35b_a3b"]:
+        assert asset["url"].startswith("https://"), f"heavy_llm asset {asset['rel_path']} missing https URL"
+    for pipe_id, pipe_cfg in catalog["comfyui_pipelines"].items():
+        wf_name = pipe_cfg["workflow"]
+        resolve_repo_path(f"comfyui/workflows/{wf_name}")
+        assert pipe_cfg["min_vram_gb"] >= 8, f"{pipe_id} missing valid min_vram_gb"
+        for asset in pipe_cfg["assets"]:
+            assert asset["url"].startswith("https://"), f"{pipe_id}:{asset['rel_path']} missing https URL"

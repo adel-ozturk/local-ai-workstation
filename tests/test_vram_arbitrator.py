@@ -164,3 +164,18 @@ def test_llama_server_401_logs_warning(arbitrator, monkeypatch: pytest.MonkeyPat
     with caplog.at_level("WARNING"):
         arbitrator._arbitrate_sync("qwen4-35b-a3b")
     assert any("HTTP 401" in rec.message for rec in caplog.records)
+
+
+def test_skips_ollama_eviction_when_llama_server_unreachable(arbitrator, monkeypatch):
+    calls: list[str] = []
+
+    def fake_http(url, payload=None, timeout=1.5, bearer=""):
+        calls.append(url)
+        if url.endswith("/models"):
+            return 0, None
+        return 200, {"models": [{"name": "gemma4:12b"}]}
+
+    monkeypatch.setattr(arbitrator, "_http_json", fake_http)
+    arbitrator.valves.llama_server_api_key = "test-key"
+    arbitrator._arbitrate_sync("qwen4-35b-a3b", owned_by="openai")
+    assert calls == ["http://host.docker.internal:8085/models"]

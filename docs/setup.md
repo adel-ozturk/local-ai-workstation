@@ -1,5 +1,7 @@
 # Setup and Rebuild Notes
 
+> **Note for AI assistants and other hardware:** This document is the manual baseline for the reference **12 GB RTX 4070 SUPER** rig (`CUDA 13.3`, `32 GB RAM`). Do **not** run these steps verbatim on other GPUs or RAM sizes — run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase plan -Json` and follow [skills/local-ai-workstation/SKILL.md](../skills/local-ai-workstation/SKILL.md) instead.
+
 Everything needed to rebuild this setup from scratch on Windows 11 with a 12 GB NVIDIA GPU.
 
 ## 1. Host prerequisites
@@ -15,7 +17,7 @@ swap=4GB
 autoMemoryReclaim=gradual
 ```
 
-- Install Git for Windows, Docker Desktop (WSL2 backend, autostart disabled), Ollama (`0.40.23`, enable *Expose Ollama to the network* in settings so WSL2 can reach `host.docker.internal:11434`), and `uv`.
+- Install Git for Windows, Docker Desktop (WSL2 backend, autostart disabled), Ollama (`0.40.26`, enable *Expose Ollama to the network* in settings so WSL2 can reach `host.docker.internal:11434`), and `uv`.
 
 ## 2. Ollama environment variables and models
 
@@ -62,26 +64,27 @@ Pinned commits and Python packages:
 
 ```powershell
 $Root = "<AI_ROOT>"
-git clone https://github.com/comfyanonymous/ComfyUI.git "$Root\ComfyUI"
-git -C "$Root\ComfyUI" checkout 08915eed4d82ef3503c78de6613f2e82faa5a8c0
-git clone https://github.com/city96/ComfyUI-GGUF.git "$Root\ComfyUI\custom_nodes\ComfyUI-GGUF"
-git -C "$Root\ComfyUI\custom_nodes\ComfyUI-GGUF" checkout 6ea2651e7df66d7585f6ffee804b20e92fb38b8a
-git clone https://github.com/kijai/ComfyUI-MMAudio.git "$Root\ComfyUI\custom_nodes\ComfyUI-MMAudio"
-git -C "$Root\ComfyUI\custom_nodes\ComfyUI-MMAudio" checkout 8eaeb72edc3aaf2059b57f2d96a1f6f689f19ae2
+git clone https://github.com/comfyanonymous/ComfyUI.git "$Root\ComfyUI-app"
+git -C "$Root\ComfyUI-app" checkout 08915eed4d82ef3503c78de6613f2e82faa5a8c0
+git clone https://github.com/city96/ComfyUI-GGUF.git "$Root\ComfyUI-app\custom_nodes\ComfyUI-GGUF"
+git -C "$Root\ComfyUI-app\custom_nodes\ComfyUI-GGUF" checkout 6ea2651e7df66d7585f6ffee804b20e92fb38b8a
+git clone https://github.com/kijai/ComfyUI-MMAudio.git "$Root\ComfyUI-app\custom_nodes\ComfyUI-MMAudio"
+git -C "$Root\ComfyUI-app\custom_nodes\ComfyUI-MMAudio" checkout 8eaeb72edc3aaf2059b57f2d96a1f6f689f19ae2
 
-uv venv --python 3.12 "$Root\ComfyUI\.venv"
-uv pip install --python "$Root\ComfyUI\.venv\Scripts\python.exe" --index-url https://download.pytorch.org/whl/cu130 torch==2.14.1 torchvision==0.29.1 torchaudio==2.11.0
-uv pip install --python "$Root\ComfyUI\.venv\Scripts\python.exe" -r "$Root\ComfyUI\requirements.txt"
-uv pip install --python "$Root\ComfyUI\.venv\Scripts\python.exe" -r "$Root\ComfyUI\custom_nodes\ComfyUI-GGUF\requirements.txt"
-uv pip install --python "$Root\ComfyUI\.venv\Scripts\python.exe" -r "$Root\ComfyUI\custom_nodes\ComfyUI-MMAudio\requirements.txt"
-uv pip install --python "$Root\ComfyUI\.venv\Scripts\python.exe" triton-windows==3.9.0.post30 sageattention==1.0.6
+uv venv --python 3.12 "$Root\ComfyUI-app\.venv"
+uv pip install --python "$Root\ComfyUI-app\.venv\Scripts\python.exe" --index-url https://download.pytorch.org/whl/cu130 torch==2.14.1 torchvision==0.29.1 torchaudio==2.11.0
+uv pip install --python "$Root\ComfyUI-app\.venv\Scripts\python.exe" -r "$Root\ComfyUI-app\requirements.txt"
+uv pip install --python "$Root\ComfyUI-app\.venv\Scripts\python.exe" -r "$Root\ComfyUI-app\custom_nodes\ComfyUI-GGUF\requirements.txt"
+uv pip install --python "$Root\ComfyUI-app\.venv\Scripts\python.exe" -r "$Root\ComfyUI-app\custom_nodes\ComfyUI-MMAudio\requirements.txt"
+uv pip install --python "$Root\ComfyUI-app\.venv\Scripts\python.exe" triton-windows==3.9.0.post30 sageattention==1.0.6
 ```
 
-Copy `comfyui/custom_nodes/ollama_vram_guard/__init__.py` and the 4 workflow JSONs from `comfyui/workflows/`, and place the model weights under `ComfyUI\models\`:
+Copy `comfyui/custom_nodes/ollama_vram_guard/__init__.py` and the 5 workflow JSONs from `comfyui/workflows/`, and place the model weights under `ComfyUI-app\models\` (on a fresh repo clone, `ComfyUI-app` avoids colliding with the tracked `comfyui/` folder on case-insensitive Windows NTFS):
 
-| Pipeline | Relative path under `ComfyUI\models\` | Size |
+| Pipeline | Relative path under `ComfyUI-app\models\` (or `ComfyUI\models\`) | Size |
 | :--- | :--- | ---: |
-| `Z-Image-Turbo` (default) | `diffusion_models\z_image_turbo_bf16.safetensors` | `11.46 GB` |
+| `Z-Image-Turbo` (default, 12 GB+) | `diffusion_models\z_image_turbo_bf16.safetensors` | `11.46 GB` |
+| `Z-Image-Turbo` (optional 8 GB GGUF) | `unet\z-image-turbo-Q4_K_M.gguf` | `4.20 GB` |
 | `Z-Image-Turbo` | `text_encoders\qwen_3_4b.safetensors` | `7.49 GB` |
 | `Chroma1-HD` | `unet\Chroma1-HD-Q4_K_M.gguf` | `5.18 GB` |
 | `Chroma1-HD` | `text_encoders\t5xxl_fp8_e4m3fn_scaled.safetensors` | `4.80 GB` |
@@ -119,7 +122,7 @@ Write-Host "SearXNG secret_key: $(New-Hex 32)"
 
 `WEBUI_SECRET_KEY`, `JUPYTER_TOKEN`, and `LLAMA_SERVER_API_KEY` are all required and fail fast if missing or left at `REPLACE_WITH_*` placeholders (in `docker-compose.yml`, `Start-AI-Stack.ps1`, `Start-LlamaServer.ps1`, `sync_webui_config.py`, and the Jupyter container entrypoint). `Start-AI-Stack.ps1` reads `.env` via `scripts/Common.psm1` and scopes secrets strictly per child process (`llama-server` and ComfyUI only receive `LLAMA_SERVER_API_KEY`, never `WEBUI_SECRET_KEY` or `JUPYTER_TOKEN`). Pass `-Rebuild` to `Start-AI-Stack.ps1` whenever you edit a Dockerfile so Docker rebuilds the local images.
 
-On the very first boot, temporarily set `HF_HUB_OFFLINE=0` and `TRANSFORMERS_OFFLINE=0` in `docker-compose.yml`, start the stack with `docker compose up -d --build`, and pull the CPU audio models:
+On the very first boot (or when adding new modules later), run `scripts\Start-AI-Stack.ps1 -BootstrapOnline` (which temporarily passes `HF_HUB_OFFLINE=0` and `TRANSFORMERS_OFFLINE=0` without editing `docker-compose.yml`), then pull the CPU audio models if `voice` is enabled:
 
 ```powershell
 docker exec open-webui-speaches speaches-cli model download Systran/faster-whisper-base
@@ -171,3 +174,16 @@ ruff check docker comfyui tests
 pytest -v
 pwsh -NoProfile -File tests/test_scripts.ps1
 ```
+
+## 8. Modular profiles and helper scripts
+
+`docker-compose.yml` uses Docker Compose profiles (`rag`, `search`, `voice`, `sandbox`, `lan-https`). When `AI_STACK_MODULES` is unset, `Start-AI-Stack.ps1` and `sync_webui_config.py` default to the full 8-module workstation. For selective or hardware-adapted installs (including 8 GB VRAM GPUs and 16 GB RAM hosts):
+
+- `scripts\Probe-Hardware.ps1 -Json` inspects GPU VRAM, Compute Capability, CUDA driver, RAM, disk space, and LAN subnet and computes a tier recommendation (`T0`–`T5`).
+- `scripts\Get-CuratedModels.ps1 -Tier <T0..T5> -Json` filters the curated catalog (`model-catalog.json`) by VRAM, RAM, use case (general, coding, reasoning, vision, fast, embeddings), and tool-calling requirements.
+- `scripts\Install-Prereqs.ps1` checks VT-x/Hypervisor, installs missing `Git`, `uv`, `Ollama`, and `Docker Desktop` via `winget`, and configures `OLLAMA_*` User env vars while preserving existing `OLLAMA_MODELS`.
+- `scripts\Init-StackConfig.ps1` generates random secrets, `.env` (`AI_STACK_MODULES`, `COMPOSE_PROFILES`, `COMFYUI_PIPELINES`, thread counts), `Caddyfile`, `searxng/settings.yml`, `presets.ini`, `stack.config.json`, and safely merges `.wslconfig`.
+- `scripts\Install-ModuleAssets.ps1` downloads Ollama models, Piper voices, `llama-server` + `Qwen4-35B-A3B`, and ComfyUI (`ComfyUI-app` on repo clones) + weights for enabled modules only (supports `-DryRun -Json` disk preflight).
+- `scripts\Test-AI-Stack.ps1` verifies enabled containers, host UI reachability, host bridges, Jupyter air-gap, and firewall rules (pass `-Diagnose` for troubleshooting).
+- `scripts\Uninstall-AI-Stack.ps1` cleanly stops the stack and removes Desktop shortcuts (optional `-RemoveFirewallRules` and `-PurgeModels`).
+- Pass `-LocalhostOnly` to `scripts\harden_firewall.ps1` when `lan-https` is disabled (uses `docker-compose.localhost.yml` on `127.0.0.1:3000` while still blocking `:11434`, `:8085`, `:8188`, and `:3000` from the LAN).

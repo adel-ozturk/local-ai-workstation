@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import io
+import json
 import logging
 import os
 import re
@@ -156,14 +157,109 @@ _SYNTH_LOCK = threading.Lock()
 _MODEL_PRESENCE_CACHE: dict[tuple[Path, str], bool] = {}
 
 
+def _filter_available_enabled() -> bool:
+    return os.environ.get("TTS_FILTER_AVAILABLE_VOICES", "false").strip().lower() in ("1", "true", "yes")
+
+
+def _enabled_voice_languages() -> set[str]:
+    raw = os.environ.get("VOICE_LANGUAGES", "de,en,tr")
+    langs = {item.strip().lower() for item in raw.split(",") if item.strip()}
+    return langs or {"de", "en", "tr"}
+
+
+def _load_extra_voices() -> tuple[dict[str, tuple[str, str]], list[dict[str, str]]]:
+    """Load optional custom Piper voices from MODELS_DIR/voices.json."""
+    sidecar = MODELS_DIR / "voices.json"
+    if not sidecar.is_file():
+        return {}, []
+    try:
+        raw = json.loads(sidecar.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.warning("Failed to parse %s: %s", sidecar, exc)
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, []
+    extra_piper: dict[str, tuple[str, str]] = {}
+    extra_catalog: list[dict[str, str]] = []
+    for vid, meta in raw.items():
+        if not isinstance(vid, str) or not isinstance(meta, dict):
+            continue
+        key = vid.strip().lower()
+        model_file = str(meta.get("file") or "").strip()
+        lang = str(meta.get("lang") or "en").strip().lower()
+        display = str(meta.get("name") or f"{lang.upper()} - {key}").strip()
+        if not key or not model_file:
+            continue
+        extra_piper[key] = (model_file, lang)
+        extra_catalog.append({"id": key, "name": display})
+    return extra_piper, extra_catalog
+
+
+def _all_piper_voices() -> dict[str, tuple[str, str]]:
+    extra_piper, _ = _load_extra_voices()
+    if not extra_piper:
+        return PIPER_VOICES
+    merged = dict(PIPER_VOICES)
+    merged.update(extra_piper)
+    return merged
+
+
+def _visible_catalog_voices() -> list[dict[str, str]]:
+    extra_piper, extra_catalog = _load_extra_voices()
+    full_catalog = list(CATALOG_VOICES) + [
+        entry for entry in extra_catalog if entry["id"] not in {v["id"] for v in CATALOG_VOICES}
+    ]
+    if not _filter_available_enabled():
+        return full_catalog
+
+    all_piper = dict(PIPER_VOICES)
+    all_piper.update(extra_piper)
+    langs = _enabled_voice_languages()
+    en_enabled = "en" in langs
+
+    available_non_auto: list[dict[str, str]] = []
+    for entry in full_catalog:
+        vid = entry["id"]
+        if vid in ("auto", "auto_hq", "auto_male"):
+            continue
+        if vid in all_piper:
+            model_file, lang = all_piper[vid]
+            if lang in langs and _has_piper_model(model_file):
+                available_non_auto.append(entry)
+        elif vid in KOKORO_VOICES:
+            if en_enabled:
+                available_non_auto.append(entry)
+
+    if not available_non_auto:
+        return []
+    if len(available_non_auto) <= 1:
+        return available_non_auto
+    auto_entries = [e for e in CATALOG_VOICES if e["id"] in ("auto", "auto_hq", "auto_male")]
+    return auto_entries + available_non_auto
+
+
 def _has_piper_model(model_file: str) -> bool:
     key = (MODELS_DIR, model_file)
-    cached = _MODEL_PRESENCE_CACHE.get(key)
-    if cached is not None:
-        return cached
+    if _MODEL_PRESENCE_CACHE.get(key) is True:
+        return True
     present = (MODELS_DIR / model_file).is_file()
-    _MODEL_PRESENCE_CACHE[key] = present
+    if present:
+        _MODEL_PRESENCE_CACHE[key] = True
     return present
+
+
+def _first_installed_piper(
+    all_piper: dict[str, tuple[str, str]],
+    preferred_lang: str,
+    enabled_langs: set[str],
+) -> tuple[str, str, str, str] | None:
+    for vid, (mfile, mlang) in all_piper.items():
+        if mlang == preferred_lang and _has_piper_model(mfile):
+            return ("piper", mfile, vid, mlang)
+    for vid, (mfile, mlang) in all_piper.items():
+        if mlang in enabled_langs and _has_piper_model(mfile):
+            return ("piper", mfile, vid, mlang)
+    return None
 
 
 class SpeechRequest(BaseModel):
@@ -175,15 +271,26 @@ class SpeechRequest(BaseModel):
 
 
 def _preload_default_voices() -> None:
-    """Warm primary DE/EN/TR Piper voices on startup to reduce cold-start latency."""
+    """Warm up to MAX_CACHED_PIPER_VOICES installed Piper voices from enabled languages on startup."""
+    all_piper = _all_piper_voices()
+    enabled = _enabled_voice_languages()
+    candidates: list[tuple[str, str]] = []
     for key in ("ramona", "amy", "antalia"):
-        model_file, _ = PIPER_VOICES[key]
-        if (MODELS_DIR / model_file).is_file():
-            try:
-                with _SYNTH_LOCK:
-                    _get_piper_voice(model_file)
-            except Exception as exc:
-                logger.warning("Failed to preload Piper voice '%s' (%s): %s", key, model_file, exc)
+        if key in all_piper:
+            mfile, mlang = all_piper[key]
+            if mlang in enabled and (MODELS_DIR / mfile).is_file():
+                candidates.append((key, mfile))
+    for key, (mfile, mlang) in all_piper.items():
+        if len(candidates) >= max(1, MAX_CACHED_PIPER_VOICES):
+            break
+        if mlang in enabled and (MODELS_DIR / mfile).is_file() and all(k != key for k, _ in candidates):
+            candidates.append((key, mfile))
+    for key, model_file in candidates[: max(1, MAX_CACHED_PIPER_VOICES)]:
+        try:
+            with _SYNTH_LOCK:
+                _get_piper_voice(model_file)
+        except Exception as exc:
+            logger.warning("Failed to preload Piper voice '%s' (%s): %s", key, model_file, exc)
 
 
 @asynccontextmanager
@@ -197,13 +304,24 @@ async def _lifespan(fastapi_app: FastAPI):
         await client.aclose()
 
 
-app = FastAPI(title="Local DE/EN/TR Multi-Voice TTS Router", lifespan=_lifespan)
+app = FastAPI(title="Local Multi-Voice TTS Router", lifespan=_lifespan)
+
+EXTRA_LANG_WORDS: dict[str, set[str]] = {
+    "fr": {"bonjour", "merci", "comment", "vous", "avec", "pour", "dans", "les", "des", "une", "est", "sont", "tout", "monde", "oui", "non", "très", "bien", "allez"},
+    "es": {"hola", "gracias", "como", "cómo", "está", "para", "con", "los", "las", "una", "por", "que", "qué", "pero", "todo", "mundo", "bien", "buenos", "días"},
+    "it": {"ciao", "grazie", "come", "stai", "con", "per", "gli", "una", "che", "sono", "tutto", "mondo", "buongiorno", "molto", "bene"},
+    "pl": {"cześć", "dziękuję", "jak", "się", "jest", "nie", "tak", "dla", "oraz", "wszystko", "bardzo", "dobrze", "dzień", "dobry"},
+    "nl": {"hallo", "bedankt", "hoe", "gaat", "het", "met", "een", "van", "voor", "zijn", "niet", "goed", "wereld", "dank"},
+    "pt": {"olá", "obrigado", "obrigada", "como", "está", "para", "com", "uma", "que", "tudo", "mundo", "bom", "dia", "muito", "bem"},
+}
 
 
 def detect_language(text: str) -> str:
+    enabled = _enabled_voice_languages()
     de_score = float(len(DE_UNIQUE_RE.findall(text)) * 4)
     tr_score = float(len(TR_UNIQUE_RE.findall(text)) * 4 + len(TR_SOFT_RE.findall(text)) * 2)
     en_score = 0.0
+    extra_scores: dict[str, float] = {k: 0.0 for k in EXTRA_LANG_WORDS if k in enabled}
 
     shared_hits = len(SHARED_DE_TR_RE.findall(text))
     if shared_hits:
@@ -218,50 +336,122 @@ def detect_language(text: str) -> str:
             en_score += 1.0
         if norm in TR_WORDS:
             tr_score += 1.0
+        for code in extra_scores:
+            if norm in EXTRA_LANG_WORDS[code]:
+                extra_scores[code] += 1.0
 
+    best_extra_lang = ""
+    best_extra_score = 0.0
+    for code, sc in extra_scores.items():
+        if sc > best_extra_score:
+            best_extra_lang = code
+            best_extra_score = sc
+
+    if best_extra_score > 0 and best_extra_score >= max(de_score, en_score, tr_score):
+        return best_extra_lang
     if tr_score > de_score and tr_score > en_score:
         return "tr"
     if en_score > de_score and en_score >= tr_score:
         return "en"
+    if de_score > 0:
+        return "de"
+    if len(enabled) == 1:
+        return next(iter(enabled))
+    if "de" not in enabled:
+        non_en = sorted(lang for lang in enabled if lang != "en")
+        if non_en:
+            return non_en[0]
+        if enabled:
+            return sorted(enabled)[0]
     return "de"
 
 
 def resolve_target(requested_voice: str, text: str) -> tuple[str, str, str, str]:
     key = (requested_voice or "auto").strip().lower()
     key = VOICE_ALIASES.get(key, key)
+    all_piper = _all_piper_voices()
 
-    if key in PIPER_VOICES:
-        model_file, lang = PIPER_VOICES[key]
+    if key in all_piper:
+        model_file, lang = all_piper[key]
         return ("piper", model_file, key, lang)
 
     if key in KOKORO_VOICES:
         return ("speaches", EN_MODEL, key, "en")
 
     lang = detect_language(text)
+    enabled_langs = _enabled_voice_languages()
+    en_allowed = ("en" in enabled_langs) or not _filter_available_enabled()
+    if len(enabled_langs) == 1 and _filter_available_enabled():
+        lang = next(iter(enabled_langs))
+
     if key == "auto_male":
+        if lang not in ("de", "en", "tr"):
+            fallback = _first_installed_piper(all_piper, lang, enabled_langs)
+            if fallback is not None:
+                return fallback
         if lang == "tr":
-            return ("piper", PIPER_VOICES["fettah"][0], "fettah", "tr")
-        if lang == "en":
+            if _has_piper_model(all_piper["fettah"][0]) or not _filter_available_enabled():
+                return ("piper", all_piper["fettah"][0], "fettah", "tr")
+            if _has_piper_model(all_piper["antalia"][0]):
+                return ("piper", all_piper["antalia"][0], "antalia", "tr")
+        if lang == "en" and en_allowed:
             return ("speaches", EN_MODEL, "am_adam", "en")
-        return ("piper", PIPER_VOICES["thorsten"][0], "thorsten", "de")
+        if _has_piper_model(all_piper["thorsten"][0]) or not _filter_available_enabled():
+            return ("piper", all_piper["thorsten"][0], "thorsten", "de")
+        if en_allowed:
+            return ("speaches", EN_MODEL, "am_adam", "en")
+        if _has_piper_model(all_piper["ramona"][0]):
+            return ("piper", all_piper["ramona"][0], "ramona", "de")
+        fallback = _first_installed_piper(all_piper, lang, enabled_langs)
+        if fallback is not None:
+            return fallback
+        return ("piper", all_piper["thorsten"][0], "thorsten", "de")
 
     if key == "auto_hq":
+        if lang not in ("de", "en", "tr"):
+            fallback = _first_installed_piper(all_piper, lang, enabled_langs)
+            if fallback is not None:
+                return fallback
         if lang == "tr":
-            return ("piper", PIPER_VOICES["antalia"][0], "antalia", "tr")
-        if lang == "en":
+            if _has_piper_model(all_piper["antalia"][0]) or not _filter_available_enabled():
+                return ("piper", all_piper["antalia"][0], "antalia", "tr")
+        if lang == "en" and en_allowed:
             return ("speaches", EN_MODEL, "af_heart", "en")
-        return ("piper", PIPER_VOICES["lila"][0], "lila", "de")
+        if _has_piper_model(all_piper["lila"][0]) or not _filter_available_enabled():
+            return ("piper", all_piper["lila"][0], "lila", "de")
+        if en_allowed:
+            return ("speaches", EN_MODEL, "af_heart", "en")
+        if _has_piper_model(all_piper["ramona"][0]):
+            return ("piper", all_piper["ramona"][0], "ramona", "de")
+        fallback = _first_installed_piper(all_piper, lang, enabled_langs)
+        if fallback is not None:
+            return fallback
+        return ("piper", all_piper["lila"][0], "lila", "de")
 
-    # Default: auto (female, fast local Piper ONNX for DE/EN/TR).
+    # Default: auto (female, fast local Piper ONNX for DE/EN/TR, or any installed voice for custom languages).
+    if lang not in ("de", "en", "tr"):
+        fallback = _first_installed_piper(all_piper, lang, enabled_langs)
+        if fallback is not None:
+            return fallback
     if lang == "tr":
-        return ("piper", PIPER_VOICES["antalia"][0], "antalia", "tr")
-    if lang == "en":
-        if _has_piper_model(PIPER_VOICES["amy"][0]):
-            return ("piper", PIPER_VOICES["amy"][0], "amy", "en")
+        if _has_piper_model(all_piper["antalia"][0]) or not _filter_available_enabled():
+            return ("piper", all_piper["antalia"][0], "antalia", "tr")
+    if lang == "en" and en_allowed:
+        if _has_piper_model(all_piper["amy"][0]):
+            return ("piper", all_piper["amy"][0], "amy", "en")
         return ("speaches", EN_MODEL, "af_heart", "en")
-    if _has_piper_model(PIPER_VOICES["ramona"][0]):
-        return ("piper", PIPER_VOICES["ramona"][0], "ramona", "de")
-    return ("piper", PIPER_VOICES["lila"][0], "lila", "de")
+    if _has_piper_model(all_piper["ramona"][0]):
+        return ("piper", all_piper["ramona"][0], "ramona", "de")
+    if _has_piper_model(all_piper["lila"][0]) or not _filter_available_enabled():
+        return ("piper", all_piper["lila"][0], "lila", "de")
+    fallback = _first_installed_piper(all_piper, lang, enabled_langs)
+    if fallback is not None:
+        return fallback
+    if en_allowed and _has_piper_model(all_piper["amy"][0]):
+        return ("piper", all_piper["amy"][0], "amy", "en")
+    if en_allowed:
+        return ("speaches", EN_MODEL, "af_heart", "en")
+    return ("piper", all_piper["ramona"][0], "ramona", "de")
 
 
 def _get_piper_voice(model_file: str) -> Any:
@@ -345,10 +535,11 @@ def _synthesize_piper_sync(model_file: str, text: str, speed: float, response_fo
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
+    voices = _visible_catalog_voices()
     return {
         "status": "ok",
-        "languages": ["de", "en", "tr"],
-        "voices": [v["id"] for v in CATALOG_VOICES],
+        "languages": sorted(_enabled_voice_languages()),
+        "voices": [v["id"] for v in voices],
     }
 
 
@@ -357,6 +548,7 @@ async def list_models() -> dict[str, Any]:
     return {
         "object": "list",
         "data": [
+            {"id": "auto-tts", "object": "model", "owned_by": "local"},
             {"id": "auto-de-en-tr", "object": "model", "owned_by": "local"},
             {"id": "auto-de-en", "object": "model", "owned_by": "local"},
             {"id": EN_MODEL, "object": "model", "owned_by": "speaches-ai"},
@@ -366,7 +558,7 @@ async def list_models() -> dict[str, Any]:
 
 @app.get("/v1/audio/voices")
 async def list_voices() -> dict[str, Any]:
-    return {"voices": CATALOG_VOICES}
+    return {"voices": _visible_catalog_voices()}
 
 
 @app.post("/v1/audio/speech")

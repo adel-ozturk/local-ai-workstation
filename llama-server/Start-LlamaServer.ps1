@@ -50,16 +50,11 @@ if (Test-LlamaReady $Port) {
 }
 
 # Pass API key via LLAMA_API_KEY environment variable so it never appears in process command lines.
-$argsList = @(
-    "--models-preset", $presetIni,
-    "--models-max", "1",
-    "--host", "0.0.0.0",
-    "--port", "$Port"
-)
+$argString = "--models-preset `"$presetIni`" --models-max 1 --host 0.0.0.0 --port $Port"
 
 $launchBlock = {
     Start-Process -FilePath $exePath `
-        -ArgumentList $argsList `
+        -ArgumentList $argString `
         -WorkingDirectory $baseDir `
         -WindowStyle Minimized `
         -RedirectStandardOutput (Join-Path $logDir "llama-server.out.log") `

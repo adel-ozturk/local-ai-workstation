@@ -80,6 +80,9 @@ class Filter:
             return
 
         status, mdata = self._http_json(f"{llama_url}/models", timeout=1.5, bearer=key)
+        if status == 0:
+            logger.debug("llama-server unreachable at %s; skipping arbitration", llama_url)
+            return
         if status in (401, 403):
             logger.warning(
                 "llama-server returned HTTP %s on %s/models (check OPENAI_API_KEY / LLAMA_SERVER_API_KEY)",
@@ -135,7 +138,8 @@ class Filter:
                 if 200 <= code < 300:
                     to_evict.append(name)
             if to_evict:
-                for _ in range(20):
+                evicted = False
+                for _ in range(40):
                     cst, check = self._http_json(f"{ollama_url}/api/ps", timeout=1.5)
                     if cst == 200:
                         rem = {
@@ -143,8 +147,11 @@ class Filter:
                             for x in (check.get("models") or [])
                         }
                         if not any(n in rem for n in to_evict):
+                            evicted = True
                             break
                     time.sleep(0.15)
+                if not evicted:
+                    logger.warning("Timed out waiting 6s for Ollama to evict %s before llama-server load", to_evict)
         else:
             # Switching to Ollama: unload any resident llama-server model first.
             if not loaded_llama:

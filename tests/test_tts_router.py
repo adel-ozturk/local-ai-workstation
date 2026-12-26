@@ -53,7 +53,7 @@ def test_endpoints_and_validation(tts_mod, monkeypatch: pytest.MonkeyPatch):
 
     assert client.get("/health").json()["status"] == "ok"
     assert len(client.get("/v1/audio/voices").json()["voices"]) == 17
-    assert len(client.get("/v1/models").json()["data"]) == 3
+    assert len(client.get("/v1/models").json()["data"]) == 4
 
     blank = client.post("/v1/audio/speech", json={"input": "   "})
     assert blank.status_code == 400
@@ -167,3 +167,90 @@ def test_synthesize_piper_sync_serializes_concurrent_calls(tts_mod, monkeypatch:
 
     assert len(results) == 2
     assert max_concurrent == 1
+
+
+def test_filter_available_voices_and_custom_voices_json(tts_mod, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TTS_FILTER_AVAILABLE_VOICES", "true")
+    monkeypatch.setenv("VOICE_LANGUAGES", "en,es")
+
+    # Only English Piper voice + custom Spanish voice exist in MODELS_DIR.
+    (tts_mod.MODELS_DIR / "en_US-amy-medium.onnx").write_bytes(b"stub")
+    (tts_mod.MODELS_DIR / "es_ES-davefx-medium.onnx").write_bytes(b"stub")
+    (tts_mod.MODELS_DIR / "voices.json").write_text(
+        '{"davefx": {"file": "es_ES-davefx-medium.onnx", "lang": "es", "name": "Spanish - DaveFX"}}',
+        encoding="utf-8",
+    )
+    tts_mod._MODEL_PRESENCE_CACHE.clear()
+
+    client = TestClient(tts_mod.app)
+    voice_ids = [v["id"] for v in client.get("/v1/audio/voices").json()["voices"]]
+    assert "amy" in voice_ids
+    assert "davefx" in voice_ids
+    assert "af_heart" in voice_ids
+    assert "ramona" not in voice_ids
+    assert "antalia" not in voice_ids
+
+    assert tts_mod.resolve_target("davefx", "Hola mundo") == ("piper", "es_ES-davefx-medium.onnx", "davefx", "es")
+
+
+def test_single_language_tie_break_and_kokoro_gating(tts_mod, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TTS_FILTER_AVAILABLE_VOICES", "true")
+    monkeypatch.setenv("VOICE_LANGUAGES", "en")
+    assert tts_mod.detect_language("Okay") == "en"
+
+    monkeypatch.setenv("VOICE_LANGUAGES", "de")
+    (tts_mod.MODELS_DIR / "de_DE-ramona-low.onnx").write_bytes(b"stub")
+    tts_mod._MODEL_PRESENCE_CACHE.clear()
+    backend, _, voice, lang = tts_mod.resolve_target("auto", "Hello world")
+    assert backend == "piper"
+    assert voice == "ramona"
+    assert lang == "de"
+
+    # Non-DE/EN/TR single-language install (French only) must route "auto" to siwis instead of missing ramona.
+    monkeypatch.setenv("VOICE_LANGUAGES", "fr")
+    (tts_mod.MODELS_DIR / "fr_FR-siwis-medium.onnx").write_bytes(b"stub")
+    (tts_mod.MODELS_DIR / "voices.json").write_text(
+        '{"siwis": {"file": "fr_FR-siwis-medium.onnx", "lang": "fr", "name": "French - Siwis"}}',
+        encoding="utf-8",
+    )
+    tts_mod._MODEL_PRESENCE_CACHE.clear()
+    assert tts_mod.resolve_target("auto", "Bonjour tout le monde") == ("piper", "fr_FR-siwis-medium.onnx", "siwis", "fr")
+    assert tts_mod.resolve_target("auto_hq", "Bonjour tout le monde") == ("piper", "fr_FR-siwis-medium.onnx", "siwis", "fr")
+    assert tts_mod.resolve_target("auto_male", "Bonjour tout le monde") == ("piper", "fr_FR-siwis-medium.onnx", "siwis", "fr")
+    # Single installed voice hides redundant auto* entries
+    visible_ids = [v["id"] for v in tts_mod._visible_catalog_voices()]
+    assert visible_ids == ["siwis"]
+
+
+def test_has_piper_model_does_not_cache_missing_forever(tts_mod, monkeypatch, tmp_path):
+    monkeypatch.setattr(tts_mod, "MODELS_DIR", tmp_path)
+    tts_mod._MODEL_PRESENCE_CACHE.clear()
+    assert tts_mod._has_piper_model("es_ES-davefx-medium.onnx") is False
+    (tmp_path / "es_ES-davefx-medium.onnx").write_bytes(b"onnx")
+    assert tts_mod._has_piper_model("es_ES-davefx-medium.onnx") is True
+
+
+def test_bilingual_en_fr_routes_french_to_siwis_not_english(tts_mod, monkeypatch, tmp_path):
+    monkeypatch.setattr(tts_mod, "MODELS_DIR", tmp_path)
+    monkeypatch.setenv("TTS_FILTER_AVAILABLE_VOICES", "true")
+    monkeypatch.setenv("VOICE_LANGUAGES", "en,fr")
+    (tmp_path / "en_US-amy-medium.onnx").write_bytes(b"stub")
+    (tmp_path / "fr_FR-siwis-medium.onnx").write_bytes(b"stub")
+    (tmp_path / "voices.json").write_text(
+        '{"siwis": {"file": "fr_FR-siwis-medium.onnx", "lang": "fr", "name": "French - Siwis"}}',
+        encoding="utf-8",
+    )
+    tts_mod._MODEL_PRESENCE_CACHE.clear()
+    assert tts_mod.detect_language("Bonjour, comment allez-vous ?") == "fr"
+    assert tts_mod.resolve_target("auto", "Bonjour, comment allez-vous ?") == (
+        "piper",
+        "fr_FR-siwis-medium.onnx",
+        "siwis",
+        "fr",
+    )
+    assert tts_mod.resolve_target("auto", "The quick brown fox jumps over the lazy dog") == (
+        "piper",
+        "en_US-amy-medium.onnx",
+        "amy",
+        "en",
+    )

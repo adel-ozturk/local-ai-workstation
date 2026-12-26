@@ -271,6 +271,7 @@ class UnloadOllamaVRAM:
 
     def evict(self, text, ollama_url=OLLAMA_URL):
         unload_all_ollama_models(ollama_url)
+        unload_all_llama_server_models()
         return (text,)
 
 

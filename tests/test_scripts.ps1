@@ -102,6 +102,277 @@ if (Test-Path -LiteralPath $fwPath) {
     Assert-True ($inv[2] -eq "192.168.2.0-255.255.255.255") "Get-InverseIpv4Ranges upper bound accurate"
 }
 
+# 4. Unit-test modular Common.psm1 helpers
+$defaultMods = @(Get-AiStackModules -EnvMap @{})
+Assert-True ($defaultMods.Count -eq 8) "Get-AiStackModules defaults to all 8 modules when unset"
+$coreOnly = @(Get-AiStackModules -EnvMap @{ "AI_STACK_MODULES" = "search" })
+Assert-True (($coreOnly -contains "core") -and ($coreOnly -contains "search") -and ($coreOnly.Count -eq 2)) "Get-AiStackModules always includes core"
+$profs = @(Get-ComposeProfilesFromModules -Modules @("core", "rag", "heavy-llm", "voice"))
+Assert-True (($profs -join ",") -eq "rag,voice") "Get-ComposeProfilesFromModules maps only Docker profile modules"
+$splitCsv = @(Split-CsvParam -Values @("z-image-gguf, chroma", "chroma"))
+Assert-True (($splitCsv -join ",") -eq "z-image-gguf,chroma") "Split-CsvParam splits quoted CSV strings and deduplicates"
+
+# 5. AST-extract and unit-test Probe-Hardware.ps1 tier sizing
+$probePath = Join-Path $repoRoot "scripts\Probe-Hardware.ps1"
+if (Test-Path -LiteralPath $probePath) {
+    $tokens = $null; $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($probePath, [ref]$tokens, [ref]$parseErrors)
+    foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+        if ($fn.Name -in @("Get-ThreadSizing", "Get-RecommendedTier")) {
+            Invoke-Expression $fn.Extent.Text
+        }
+    }
+    $t0 = Get-RecommendedTier -HasNvidia $false -VramMiB 0 -RamGiB 16
+    Assert-True ($t0.tier -eq "T0" -and $t0.ollama_chat_model -eq "qwen3:4b" -and $t0.ollama_embed_model -eq "nomic-embed-text:latest" -and $t0.blocked_modules.ContainsKey("media")) "T0 CPU-only aligns with catalog and blocks media"
+
+    $t2LowRam = Get-RecommendedTier -HasNvidia $true -VramMiB 8192 -RamGiB 8 -ComputeCap 8.9 -CudaVersion 13.0
+    Assert-True ($t2LowRam.blocked_modules.ContainsKey("rag") -and $t2LowRam.blocked_modules.ContainsKey("voice") -and $t2LowRam.blocked_modules.ContainsKey("media")) "T2 8GB GPU + 8GB RAM blocks rag, voice, and media"
+
+    $t1 = Get-RecommendedTier -HasNvidia $true -VramMiB 6144 -RamGiB 16 -ComputeCap 8.6 -CudaVersion 12.6
+    Assert-True ($t1.tier -eq "T1" -and $t1.voice_model_id -eq "gemma4-voice:e2b") "T1 6GB uses dedicated gemma4-voice:e2b alias"
+
+    $t2 = Get-RecommendedTier -HasNvidia $true -VramMiB 8192 -RamGiB 32 -ComputeCap 8.9 -CudaVersion 13.0
+    Assert-True ($t2.tier -eq "T2" -and $t2.ollama_chat_model -eq "gemma4:e4b" -and ($t2.recommended_comfyui_pipelines -contains "z-image-gguf") -and $t2.blocked_modules.ContainsKey("heavy-llm")) "T2 8GB selects gemma4:e4b, z-image-gguf, and blocks heavy-llm even on 32GB RAM"
+
+    $t3LowRam = Get-RecommendedTier -HasNvidia $true -VramMiB 12288 -RamGiB 16 -ComputeCap 8.9 -CudaVersion 13.0
+    Assert-True ($t3LowRam.tier -eq "T3" -and $t3LowRam.low_ram_mode -and $t3LowRam.blocked_modules.ContainsKey("heavy-llm")) "T3 12GB + 16GB RAM enables low_ram_mode and blocks heavy-llm"
+
+    $turing = Get-RecommendedTier -HasNvidia $true -VramMiB 12288 -RamGiB 32 -ComputeCap 7.5 -CudaVersion 12.6
+    Assert-True ((-not $turing.use_sage_attention) -and ($turing.pytorch_cuda_index -like "*cu126")) "Turing CC 7.5 disables SageAttention and picks cu126"
+}
+
+# 6. Unit-test Init-StackConfig.ps1 (paths with spaces, UTF-8 no-BOM LF, secret preservation, .wslconfig merge)
+$initPath = Join-Path $repoRoot "scripts\Init-StackConfig.ps1"
+if (Test-Path -LiteralPath $initPath) {
+    $tmpSpaceDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ai stack test " + [guid]::NewGuid().ToString("N"))
+    $tmpWsl = Join-Path $tmpSpaceDir ".wslconfig"
+    try {
+        New-Item -ItemType Directory -Path (Join-Path $tmpSpaceDir "docker") -Force | Out-Null
+        [System.IO.File]::WriteAllText($tmpWsl, "[wsl2]`nmemory=12GiB # user note`ncustomFlag=1`n", [System.Text.UTF8Encoding]::new($false))
+        $tmpProbe = Join-Path $tmpSpaceDir "probe.json"
+        $probeObj = @{
+            gpu = @{ nvidia = @{ cuda_version = 12.6 } }
+            network = @{ ip = "192.168.50.10"; subnet_cidr = "192.168.50.0/24" }
+            recommendation = @{
+                tier = "T2"; wsl_memory_gb = 8; low_ram_mode = $false; comfyui_flags = "--lowvram";
+                ollama_embed_model = "bge-m3:latest"; voice_model_id = "gemma4-voice:e4b";
+                pytorch_cuda_index = "https://download.pytorch.org/whl/cu126"; use_sage_attention = $false;
+                threads = @{ reranker = 4; whisper = 4; docling = 2; piper = 2 }
+            }
+        }
+        [System.IO.File]::WriteAllText($tmpProbe, ($probeObj | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+        & $initPath -RootDir $tmpSpaceDir -ProbeJson $tmpProbe -Modules "core,search,media,lan-https" -ComfyPipelines "z-image-gguf,chroma" -ChatModels "gemma4:e4b,qwen2.5-coder:7b" -WslConfigPath $tmpWsl | Out-Null
+
+        $envOut = Join-Path $tmpSpaceDir "docker\.env"
+        Assert-True (Test-Path -LiteralPath $envOut) "Init-StackConfig creates .env in space-containing path"
+        $envBytes = [System.IO.File]::ReadAllBytes($envOut)
+        Assert-True (-not ($envBytes[0] -eq 0xEF -and $envBytes[1] -eq 0xBB -and $envBytes[2] -eq 0xBF)) "Init-StackConfig writes UTF-8 without BOM"
+        Assert-True (-not ([System.Text.Encoding]::UTF8.GetString($envBytes).Contains("`r`n"))) "Init-StackConfig writes LF line endings"
+
+        $parsed1 = Read-DotEnvFile -EnvPath $envOut
+        Assert-True ($parsed1["COMFYUI_PIPELINES"] -eq "z-image-gguf,chroma") "Init-StackConfig splits quoted CSV ComfyPipelines"
+        Assert-True ($parsed1["ENABLE_IMAGE_GEN"] -eq "True") "Init-StackConfig sets ENABLE_IMAGE_GEN=True for quoted CSV ComfyPipelines"
+        Assert-True ($parsed1["ENABLE_RAG_HYBRID_SEARCH"] -eq "False" -and $parsed1["RAG_RERANKING_MODEL"] -eq "") "Init-StackConfig disables hybrid search and reranker when rag off"
+        Assert-True ($parsed1["TTS_FILTER_AVAILABLE_VOICES"] -eq "true") "Init-StackConfig sets TTS_FILTER_AVAILABLE_VOICES=true"
+        Assert-True ($parsed1["ENABLE_HEAVY_LLM"] -eq "False") "Init-StackConfig sets ENABLE_HEAVY_LLM=False when heavy-llm off"
+        $caddyRaw = Get-Content -LiteralPath (Join-Path $tmpSpaceDir "docker\Caddyfile") -Raw
+        Assert-True (($caddyRaw -match 'auto_https disable_redirects') -and ($caddyRaw -match 'Permissions-Policy')) "Init-StackConfig Caddyfile includes global options and Permissions-Policy"
+        $cfgJson = Get-Content -LiteralPath (Join-Path $tmpSpaceDir "stack.config.json") -Raw | ConvertFrom-Json
+        Assert-True ((@($cfgJson.chat_models) -join ",") -eq "gemma4:e4b,qwen2.5-coder:7b") "Init-StackConfig persists custom chat_models in stack.config.json"
+        Assert-True ($cfgJson.cuda_version -eq 12.6 -and $cfgJson.pytorch_cuda_index -like "*cu126" -and (-not $cfgJson.use_sage_attention)) "Init-StackConfig persists probed CUDA/PyTorch/SageAttention into stack.config.json"
+        $st = Get-InstallState -RootDir $tmpSpaceDir
+        Assert-True ($null -ne $st -and $st.stage -eq "config_initialized") "Init-StackConfig writes install-state.json"
+
+        & $initPath -RootDir $tmpSpaceDir -Modules @("core", "search", "rag") -WslConfigPath $tmpWsl | Out-Null
+        $parsed2 = Read-DotEnvFile -EnvPath $envOut
+        Assert-True ($parsed1["WEBUI_SECRET_KEY"] -eq $parsed2["WEBUI_SECRET_KEY"]) "Init-StackConfig preserves existing secrets on Day-2 re-run"
+        Assert-True ($parsed2["COMPOSE_PROFILES"] -eq "rag,search") "Init-StackConfig updates COMPOSE_PROFILES on Day-2 add"
+        $cfgJson2 = Get-Content -LiteralPath (Join-Path $tmpSpaceDir "stack.config.json") -Raw | ConvertFrom-Json
+        Assert-True ((@($cfgJson2.chat_models) -join ",") -eq "gemma4:e4b,qwen2.5-coder:7b") "Init-StackConfig preserves prior chat_models on Day-2 re-run"
+        Assert-True ($cfgJson2.cuda_version -eq 12.6 -and (-not $cfgJson2.use_sage_attention)) "Init-StackConfig preserves CUDA/SageAttention on Day-2 re-run"
+
+        $mergedWsl = Get-Content -LiteralPath $tmpWsl -Raw
+        Assert-True (($mergedWsl -match 'memory=12GB') -and ($mergedWsl -match 'customFlag=1') -and (([regex]::Matches($mergedWsl, '(?m)^memory=')).Count -eq 1)) "Init-StackConfig handles GiB + inline comment without duplicates"
+
+        # Day-2 partial update (-WebUiPort 3001 only) must preserve existing modules instead of wiping them
+        & $initPath -RootDir $tmpSpaceDir -WebUiPort 3001 -WslConfigPath $tmpWsl | Out-Null
+        $parsed3 = Read-DotEnvFile -EnvPath $envOut
+        Assert-True ($parsed3["WEBUI_PORT"] -eq "3001" -and $parsed3["AI_STACK_MODULES"] -eq "core,search,rag") "Init-StackConfig preserves existing modules on partial Day-2 update (-WebUiPort 3001)"
+
+        # OneDrive path guard
+        $oneDriveBlocked = $false
+        try {
+            & $initPath -RootDir (Join-Path $tmpSpaceDir "OneDrive\AI") -SkipWslConfig -SkipState | Out-Null
+        } catch {
+            $oneDriveBlocked = ($_.Exception.Message -like "*OneDrive*")
+        }
+        Assert-True $oneDriveBlocked "Init-StackConfig refuses OneDrive-synced install root"
+
+        # blocked_modules rejection + Turing recommended_comfyui_pipelines from probe.json
+        $turingDir = Join-Path $tmpSpaceDir "turing_sub"
+        New-Item -ItemType Directory -Path $turingDir -Force | Out-Null
+        $turingProbe = Join-Path $turingDir "probe.json"
+        @{
+            gpu = @{ nvidia = @{ cuda_version = 12.6 } }
+            network = @{ ip = "192.168.10.22"; subnet_cidr = "192.168.10.0/24" }
+            recommendation = @{
+                tier = "T3"; wsl_memory_gb = 8; low_ram_mode = $false
+                comfyui_flags = "--lowvram"; ollama_embed_model = "bge-m3:latest"; voice_model_id = "gemma4-voice:e4b"
+                pytorch_cuda_index = "https://download.pytorch.org/whl/cu126"; use_sage_attention = $false
+                recommended_comfyui_pipelines = @("z-image-gguf", "chroma")
+                blocked_modules = @{ "heavy-llm" = "8 GB VRAM cannot hold qwen4-35b-a3b without OOM" }
+            }
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $turingProbe -Encoding UTF8
+
+        $blockedRejected = $false
+        try {
+            & $initPath -RootDir $turingDir -ProbeJson $turingProbe -Modules "core,heavy-llm" -SkipWslConfig -SkipState | Out-Null
+        } catch {
+            $blockedRejected = ($_.Exception.Message -like "*blocked*")
+        }
+        Assert-True $blockedRejected "Init-StackConfig rejects blocked_modules object (PSCustomObject) from real probe.json schema"
+
+        & $initPath -RootDir $turingDir -ProbeJson $turingProbe -Modules "core,media" -SkipWslConfig -SkipState | Out-Null
+        $turingEnv = Read-DotEnvFile -EnvPath (Join-Path $turingDir "docker\.env")
+        Assert-True ($turingEnv["COMFYUI_PIPELINES"] -eq "z-image-gguf,chroma") "Init-StackConfig applies recommended_comfyui_pipelines from probe.json for Turing GPUs"
+        Assert-True ($null -ne (Get-Command Update-SessionPath -ErrorAction SilentlyContinue)) "Common.psm1 exports Update-SessionPath"
+
+        # Removing media on Day-2 clears stale comfyui_pipelines, and non-tool model emits warning
+        $warnList = @()
+        & $initPath -RootDir $turingDir -ProbeJson $turingProbe -Modules "core,search" -ChatModels "deepseek-r1:14b" -SkipWslConfig -SkipState -WarningVariable warnList 3>$null | Out-Null
+        $turingEnv2 = Read-DotEnvFile -EnvPath (Join-Path $turingDir "docker\.env")
+        Assert-True ($turingEnv2["COMFYUI_PIPELINES"] -eq "") "Init-StackConfig clears COMFYUI_PIPELINES when media is removed on Day-2"
+        Assert-True (($warnList -join " ") -like "*tool calling*") "Init-StackConfig warns when chosen ChatModels lack tool calling for search/sandbox/media"
+
+        # T0 cuda_version = 0.0 is preserved (not treated as falsy 13.0)
+        $t0Dir = Join-Path $tmpSpaceDir "t0_sub"
+        New-Item -ItemType Directory -Path $t0Dir -Force | Out-Null
+        $t0Probe = Join-Path $t0Dir "probe.json"
+        @{
+            gpu = @{ nvidia = @{ present = $false; cuda_version = 0.0 } }
+            network = @{ ip = "192.168.10.22"; subnet_cidr = "192.168.10.0/24" }
+            recommendation = @{ tier = "T0"; wsl_memory_gb = 4; low_ram_mode = $true; comfyui_flags = ""; ollama_embed_model = "nomic-embed-text:latest"; voice_model_id = ""; pytorch_cuda_index = ""; use_sage_attention = $false; blocked_modules = @{ "media" = "no GPU" } }
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $t0Probe -Encoding UTF8
+        & $initPath -RootDir $t0Dir -ProbeJson $t0Probe -Modules "core,search" -SkipWslConfig -SkipState | Out-Null
+        $t0Cfg = Get-Content -LiteralPath (Join-Path $t0Dir "stack.config.json") -Raw | ConvertFrom-Json
+        Assert-True ($t0Cfg.cuda_version -eq 0.0) "Init-StackConfig preserves cuda_version = 0.0 on T0 CPU-only host"
+    } finally {
+        Remove-Item -LiteralPath $tmpSpaceDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# 7. Dry-run Install-ModuleAssets.ps1 -Json disk preflight & multilingual voices.json planning
+$installAssetsPath = Join-Path $repoRoot "scripts\Install-ModuleAssets.ps1"
+if (Test-Path -LiteralPath $installAssetsPath) {
+    $t2Json = & $installAssetsPath -RootDir $repoRoot -Tier "T2" -Modules "core,voice,media" -ChatModels "gemma4:e4b,qwen2.5-coder:7b" -VoiceLanguages "en,es,fr" -ComfyPipelines "z-image-gguf,chroma" -DryRun -Json | ConvertFrom-Json
+    Assert-True ($t2Json.total_download_gb -gt 30 -and $t2Json.estimated_c_docker_gb -ge 15 -and $t2Json.comfyui_dir -like "*ComfyUI-app") "Install-ModuleAssets -DryRun -Json splits quoted CSV, computes Ollama + C: Docker GB, and uses ComfyUI-app"
+    Assert-True ((@($t2Json.extra_voices_json_entries) -contains "davefx") -and (@($t2Json.extra_voices_json_entries) -contains "siwis")) "Install-ModuleAssets plans voices.json entries for es/fr"
+
+    $t3Json = & $installAssetsPath -RootDir $repoRoot -Tier "T3" -Modules @("core", "heavy-llm", "media") -ComfyPipelines @("wan-video") -DryRun -Json | ConvertFrom-Json
+    Assert-True ($t3Json.total_download_gb -gt 55 -and $t3Json.download_count -ge 15) "Install-ModuleAssets -DryRun -Json includes heavy-llm and wan-video + MMAudio"
+}
+
+# 8. Unit-test Get-CuratedModels.ps1 filtering by VRAM, RAM, and RequireTools
+$curatedPath = Join-Path $repoRoot "scripts\Get-CuratedModels.ps1"
+if (Test-Path -LiteralPath $curatedPath) {
+    $c8 = & $curatedPath -RootDir $repoRoot -Tier "T2" -VramGb 8 -RamGb 16 -Json | ConvertFrom-Json
+    $c8Coding = @($c8.by_role.coding | ForEach-Object { $_.tag })
+    Assert-True (($c8Coding -contains "qwen2.5-coder:7b") -and ($c8Coding -notcontains "qwen2.5-coder:14b")) "Get-CuratedModels 8GB includes 7B coder and excludes 14B coder"
+
+    $c12Tools = & $curatedPath -RootDir $repoRoot -Tier "T3" -VramGb 11.99 -RamGb 32 -RequireTools -Json | ConvertFrom-Json
+    $c12Reas = @($c12Tools.by_role.reasoning | ForEach-Object { $_.tag })
+    $c12Gen = @($c12Tools.by_role.general | ForEach-Object { $_.tag })
+    Assert-True (($c12Gen -contains "gemma4:12b") -and $c12Tools.heavy_llm_eligible) "Get-CuratedModels 11.99 GB (12282 MiB) includes 12GB models and heavy-llm"
+    Assert-True (($c12Reas -contains "qwen3:14b") -and ($c12Reas -notcontains "deepseek-r1:14b") -and ($c12Reas -notcontains "phi4:14b")) "Get-CuratedModels -RequireTools excludes non-tool reasoning models"
+
+    $c799 = & $curatedPath -RootDir $repoRoot -Tier "T2" -VramGb 7.99 -RamGb 16 -Json | ConvertFrom-Json
+    $c799Gen = @($c799.by_role.general | ForEach-Object { $_.tag })
+    Assert-True ($c799Gen -contains "gemma4:e4b") "Get-CuratedModels 7.99 GB (8188 MiB) includes 8GB models"
+
+    # Turing CC 7.5 probe excludes BF16 z-image in favor of z-image-gguf
+    $turingProbe2 = Join-Path $env:TEMP ("turing_probe_" + [guid]::NewGuid().ToString("N") + ".json")
+    try {
+        @{
+            gpu = @{ nvidia = @{ present = $true; vram_total_mib = 12288; compute_cap = 7.5 } }
+            ram = @{ total_gib = 32 }
+            recommendation = @{ tier = "T3" }
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $turingProbe2 -Encoding UTF8
+        $cTur = & $curatedPath -RootDir $repoRoot -ProbeJson $turingProbe2 -Json | ConvertFrom-Json
+        $cTurPipes = @($cTur.comfyui_pipelines | ForEach-Object { $_.id })
+        Assert-True (($cTurPipes -contains "z-image-gguf") -and ($cTurPipes -notcontains "z-image")) "Get-CuratedModels excludes BF16 z-image on Turing (CC 7.5)"
+    } finally {
+        Remove-Item -LiteralPath $turingProbe2 -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# 9. Test Setup-AI-Workstation.ps1 approval gate, plan output, and Install-ModuleAssets stack.config.json guard
+$setupPath = Join-Path $repoRoot "scripts\Setup-AI-Workstation.ps1"
+if (Test-Path -LiteralPath $setupPath) {
+    $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $setupPath -Phase apply -RootDir $repoRoot 2>$null
+    Assert-True ($LASTEXITCODE -eq 2) "Setup-AI-Workstation -Phase apply refuses to run without -Approved (exit 2)"
+
+    $planProbe = Join-Path $env:TEMP ("plan_probe_" + [guid]::NewGuid().ToString("N") + ".json")
+    try {
+        @{
+            cpu = @{ wmi_available = $true }
+            gpu = @{ nvidia = @{ present = $true; vram_total_mib = 8188; compute_cap = 8.9 }; non_nvidia_gpu_detected = $false; high_vram_in_use = $false }
+            ram = @{ total_gib = 16 }
+            tools = @{ wsl = @{ wsl_enabled = $true } }
+            occupied_ports = @{ "3000" = "node" }
+            network = @{ interface = "Ethernet"; network_category = "Private" }
+            recommendation = @{ tier = "T2"; recommended_modules = @("core", "search"); blocked_modules = @{ "heavy-llm" = "8 GB VRAM" } }
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $planProbe -Encoding UTF8
+        $planOut = (& $setupPath -Phase plan -RootDir $repoRoot -ProbeJson $planProbe -Json) -join "`n" | ConvertFrom-Json
+        Assert-True ($planOut.suggested_port -eq 3001 -and $planOut.next_command -like "*-Phase apply*" -and $planOut.next_command -like "*-Approved*") "Setup-AI-Workstation -Phase plan detects busy port 3000 and emits -Approved next_command"
+    } finally {
+        Remove-Item -LiteralPath $planProbe -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# 10. Test Uninstall-AI-Stack -PurgeModels never targets docker\data (only -PurgeUserData does), and C: same-drive math
+$uninstallPath = Join-Path $repoRoot "scripts\Uninstall-AI-Stack.ps1"
+if (Test-Path -LiteralPath $uninstallPath) {
+    $uDir = Join-Path $env:TEMP ("ai_uninst_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path (Join-Path $uDir "docker\data") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $uDir "ollama\models") -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $uDir "docker\docker-compose.yml") -Value "services: {}" -Encoding UTF8
+    try {
+        $pmOut = (& $uninstallPath -RootDir $uDir -PurgeModels -DryRun 6>&1 | Out-String)
+        Assert-True (($pmOut -like "*ollama\models*") -and ($pmOut -notlike "*docker\data*")) "Uninstall-AI-Stack -PurgeModels deletes weights only and preserves docker\data"
+        $puOut = (& $uninstallPath -RootDir $uDir -PurgeUserData -DryRun 6>&1 | Out-String)
+        Assert-True ($puOut -like "*docker\data*") "Uninstall-AI-Stack -PurgeUserData explicitly targets docker\data"
+    } finally {
+        Remove-Item -LiteralPath $uDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if (Test-Path -LiteralPath $installAssetsPath) {
+    $cSimDir = Join-Path $env:TEMP ("ai_cdrive_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $cSimDir -Force | Out-Null
+    try {
+        $cPlan = & $installAssetsPath -RootDir $cSimDir -CatalogPath (Join-Path $repoRoot "skills\local-ai-workstation\references\model-catalog.json") -Tier "T2" -Modules "core,search" -DryRun -Json | ConvertFrom-Json
+        Assert-True ($cPlan.same_drive_as_c -eq $true) "Install-ModuleAssets detects when RootDir is on C: and combines download + Docker C: budget"
+    } finally {
+        Remove-Item -LiteralPath $cSimDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if (Test-Path -LiteralPath $installAssetsPath) {
+    $emptyDir = Join-Path $env:TEMP ("ai_no_cfg_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $emptyDir -Force | Out-Null
+    try {
+        $missingCfgCaught = $false
+        try {
+            & $installAssetsPath -RootDir $emptyDir -CatalogPath (Join-Path $repoRoot "skills\local-ai-workstation\references\model-catalog.json") -DryRun | Out-Null
+        } catch {
+            $missingCfgCaught = ($_.Exception.Message -like "*stack.config.json*")
+        }
+        Assert-True $missingCfgCaught "Install-ModuleAssets fails fast when stack.config.json is missing and no explicit -Modules/-Tier passed"
+    } finally {
+        Remove-Item -LiteralPath $emptyDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1
