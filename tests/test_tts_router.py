@@ -254,3 +254,45 @@ def test_bilingual_en_fr_routes_french_to_siwis_not_english(tts_mod, monkeypatch
         "amy",
         "en",
     )
+
+
+def test_accented_unicode_words_and_disabled_lang_isolation(tts_mod, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setattr(tts_mod, "MODELS_DIR", tmp_path)
+    monkeypatch.setenv("TTS_FILTER_AVAILABLE_VOICES", "true")
+    monkeypatch.setenv("VOICE_LANGUAGES", "de,pl")
+    assert tts_mod.detect_language("Cześć, dziękuję") == "pl"
+
+    # Disabled TR must not hijack French 'de' word inside VOICE_LANGUAGES=en,fr
+    monkeypatch.setenv("VOICE_LANGUAGES", "en,fr")
+    (tmp_path / "en_US-amy-medium.onnx").write_bytes(b"stub")
+    (tmp_path / "fr_FR-siwis-medium.onnx").write_bytes(b"stub")
+    (tmp_path / "voices.json").write_text(
+        '{"siwis": {"file": "fr_FR-siwis-medium.onnx", "lang": "fr", "name": "French - Siwis"}}',
+        encoding="utf-8",
+    )
+    tts_mod._MODEL_PRESENCE_CACHE.clear()
+    tts_mod._EXTRA_VOICES_CACHE = (None, {}, [])
+    assert tts_mod.detect_language("Je viens de Lyon et de Nice") == "fr"
+    assert tts_mod.resolve_target("auto", "Je viens de Lyon et de Nice")[2] == "siwis"
+
+
+def test_load_extra_voices_mtime_cache_invalidation(tts_mod, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setattr(tts_mod, "MODELS_DIR", tmp_path)
+    tts_mod._EXTRA_VOICES_CACHE = (None, {}, [])
+    assert tts_mod._load_extra_voices() == ({}, [])
+
+    sidecar = tmp_path / "voices.json"
+    sidecar.write_text(
+        '{"siwis": {"file": "fr_FR-siwis-medium.onnx", "lang": "fr", "name": "French - Siwis"}}',
+        encoding="utf-8",
+    )
+    ep1, _ = tts_mod._load_extra_voices()
+    assert "siwis" in ep1
+
+    # Update file with different size -> cache refreshes automatically
+    sidecar.write_text(
+        '{"davefx": {"file": "es_ES-davefx-medium.onnx", "lang": "es", "name": "Spanish - DaveFX"}}',
+        encoding="utf-8",
+    )
+    ep2, _ = tts_mod._load_extra_voices()
+    assert "davefx" in ep2 and "siwis" not in ep2

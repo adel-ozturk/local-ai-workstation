@@ -416,3 +416,44 @@ def test_get_current_datetime_respects_tz_env_and_pinned_request_builds_valid_ht
     req = httpx.Request("GET", pinned_url, headers=headers, extensions=extensions)
     assert req.headers["host"] == "example.com"
     assert req.extensions["sni_hostname"] == "example.com"
+
+
+def test_fetch_webpage_text_handles_unknown_charset(mcp_mod, monkeypatch: pytest.MonkeyPatch):
+    def fake_getaddrinfo(host, port, type=0):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    class FakeStreamResp:
+        status_code = 200
+        headers = {"content-type": "text/plain; charset=utf8mb4"}
+        encoding = "utf8mb4"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self, chunk_size: int = 16384):
+            yield b"Hello safe fallback"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def stream(self, method, url, headers=None, extensions=None):
+            return FakeStreamResp()
+
+    monkeypatch.setattr(mcp_mod.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(mcp_mod.httpx, "Client", FakeClient)
+
+    result = mcp_mod.fetch_webpage_text("https://example.com/bad-charset.txt")
+    assert result["content"] == "Hello safe fallback"

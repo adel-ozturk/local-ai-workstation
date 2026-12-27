@@ -77,34 +77,7 @@ if ($llamaProcs) {
 
 # 3. Stop native ComfyUI (PID file + port 8188 listener + exact main.py --port 8188 match).
 Write-Host "[3/6] Stopping ComfyUI..." -ForegroundColor Yellow
-$comfyPids = New-Object System.Collections.Generic.HashSet[int]
-$comfyPidFile = Join-Path $comfyDir "comfyui.pid"
-if (Test-Path -LiteralPath $comfyPidFile) {
-    $rawPid = "$(Get-Content -LiteralPath $comfyPidFile -Raw -ErrorAction SilentlyContinue)".Trim()
-    $parsedPid = 0
-    if ([int]::TryParse($rawPid, [ref]$parsedPid) -and $parsedPid -gt 0) {
-        $proc = Get-Process -Id $parsedPid -ErrorAction SilentlyContinue
-        if ($proc -and $proc.ProcessName -like 'python*') {
-            [void]$comfyPids.Add($parsedPid)
-        }
-    }
-    Remove-Item -LiteralPath $comfyPidFile -Force -ErrorAction SilentlyContinue
-}
-Get-NetTCPConnection -LocalPort 8188 -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
-    if ($_.OwningProcess -gt 0) {
-        $proc = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
-        if ($proc -and $proc.ProcessName -like 'python*') {
-            [void]$comfyPids.Add([int]$_.OwningProcess)
-        }
-    }
-}
-Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue | Where-Object {
-    $_.CommandLine -match 'main\.py.*--port\s+8188'
-} | ForEach-Object {
-    [void]$comfyPids.Add([int]$_.ProcessId)
-}
-foreach ($targetPid in $comfyPids) {
-    Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+foreach ($targetPid in @(Stop-ComfyUiProcess -ComfyDir $comfyDir)) {
     Write-Host "      [OK] ComfyUI PID $targetPid stopped" -ForegroundColor Green
 }
 

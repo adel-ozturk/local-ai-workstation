@@ -179,3 +179,19 @@ def test_skips_ollama_eviction_when_llama_server_unreachable(arbitrator, monkeyp
     arbitrator.valves.llama_server_api_key = "test-key"
     arbitrator._arbitrate_sync("qwen4-35b-a3b", owned_by="openai")
     assert calls == ["http://host.docker.internal:8085/models"]
+
+
+def test_llama_unload_timeout_logs_warning(arbitrator, monkeypatch: pytest.MonkeyPatch, caplog):
+    def fake_http(url, payload=None, timeout=1.5, bearer=""):
+        if url.endswith("/models"):
+            return 200, {"data": [{"id": "qwen4-35b-a3b", "status": {"value": "loaded"}}]}
+        if url.endswith("/models/unload"):
+            return 200, {}
+        return 200, {}
+
+    monkeypatch.setattr(arbitrator, "_http_json", fake_http)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    arbitrator.valves.llama_server_api_key = "test-key"
+    with caplog.at_level("WARNING"):
+        arbitrator._arbitrate_sync("gemma4:12b")
+    assert any("Timed out waiting for llama-server to unload" in rec.message for rec in caplog.records)

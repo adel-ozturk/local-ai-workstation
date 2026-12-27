@@ -82,11 +82,7 @@ $commonMod = Join-Path $PSScriptRoot "Common.psm1"
 Import-Module $commonMod -Force
 
 # Refuse OneDrive-synced install roots (syncs 50-120 GB of weights & corrupts SQLite webui.db)
-$oneDriveRoot = [string]$env:OneDrive
-$isOneDrivePath = ($RootDir -match '(?i)(?:^|[\\/])OneDrive(?:\s*-\s*[^\\/]+)?(?:[\\/]|$)') -or (
-    -not [string]::IsNullOrWhiteSpace($oneDriveRoot) -and $RootDir.StartsWith($oneDriveRoot, [System.StringComparison]::OrdinalIgnoreCase)
-)
-if ($isOneDrivePath -and -not $AllowOneDrive) {
+if ((Test-IsOneDrivePath -TargetPath $RootDir) -and -not $AllowOneDrive) {
     throw "Refusing to initialize stack inside a OneDrive-synced folder ('$RootDir'). OneDrive will lock SQLite (webui.db) and try to sync 50-120 GB of model weights. Choose a local path like C:\AI or E:\LocalAI (or pass -AllowOneDrive to override)."
 }
 
@@ -123,13 +119,7 @@ if (Test-Path -LiteralPath $probePath) {
                 $probeRecPipelines = @($rec.recommended_comfyui_pipelines)
             }
             if ($rec.PSObject.Properties["blocked_modules"] -and $null -ne $rec.blocked_modules) {
-                if ($rec.blocked_modules -is [System.Collections.IDictionary]) {
-                    $probeBlockedModules = @($rec.blocked_modules.Keys)
-                } elseif ($rec.blocked_modules -is [System.Array]) {
-                    $probeBlockedModules = @($rec.blocked_modules)
-                } else {
-                    $probeBlockedModules = @($rec.blocked_modules.PSObject.Properties.Name)
-                }
+                $probeBlockedModules = @(Get-BlockedModuleNames -BlockedObj $rec.blocked_modules)
             }
             if ($rec.PSObject.Properties["threads"] -and $rec.threads) {
                 if (-not $PSBoundParameters.ContainsKey("RerankerThreads") -and $rec.threads.PSObject.Properties["reranker"] -and $rec.threads.reranker) { $RerankerThreads = [int]$rec.threads.reranker }
@@ -222,12 +212,13 @@ function Merge-WslConfigContent {
             continue
         }
         if ($inWsl2) {
-            if ($line -match '^\s*memory\s*=\s*(\d+)\s*(GiB|GB|G|MiB|MB|M)(?:\s*#.*)?$') {
-                $rawNum = [int]$Matches[1]
+            if ($line -match '^\s*memory\s*=\s*(\d+(?:\.\d+)?)\s*(GiB|GB|G|MiB|MB|M)(?:\s*#.*)?$') {
+                $rawNum = [double]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
                 $unit = $Matches[2].ToUpperInvariant()
-                $existingGb = if ($unit.StartsWith("M")) { [int][math]::Floor($rawNum / 1024.0) } else { $rawNum }
-                $finalGb = if ($existingGb -ge $MemoryGb) { $existingGb } else { $MemoryGb }
-                $out.Add("memory=${finalGb}GB")
+                $existingGb = if ($unit.StartsWith("M")) { $rawNum / 1024.0 } else { $rawNum }
+                $finalVal = if ($existingGb -ge $MemoryGb) { $existingGb } else { [double]$MemoryGb }
+                $finalStr = $finalVal.ToString("0.##", [System.Globalization.CultureInfo]::InvariantCulture)
+                $out.Add("memory=${finalStr}GB")
                 $hasMem = $true
                 continue
             }
@@ -597,30 +588,34 @@ if (-not $SkipState) {
 
 # Optional Desktop shortcuts
 if ($CreateShortcuts) {
-    $desktop = [Environment]::GetFolderPath("Desktop")
-    $wsh = New-Object -ComObject WScript.Shell
-    $startScript = if (Test-Path -LiteralPath (Join-Path $RootDir "scripts\Start-AI-Stack.ps1")) {
-        Join-Path $RootDir "scripts\Start-AI-Stack.ps1"
+    $desktop = Get-DesktopPath
+    if (-not [string]::IsNullOrWhiteSpace($desktop)) {
+        $wsh = New-Object -ComObject WScript.Shell
+        $startScript = if (Test-Path -LiteralPath (Join-Path $RootDir "scripts\Start-AI-Stack.ps1")) {
+            Join-Path $RootDir "scripts\Start-AI-Stack.ps1"
+        } else {
+            Join-Path $RootDir "Start-KI-Stack.ps1"
+        }
+        $stopScript = if (Test-Path -LiteralPath (Join-Path $RootDir "scripts\Stop-AI-Stack.ps1")) {
+            Join-Path $RootDir "scripts\Stop-AI-Stack.ps1"
+        } else {
+            Join-Path $RootDir "Stop-KI-Stack.ps1"
+        }
+        foreach ($sc in @(
+            @{ Name = "Start AI Stack.lnk"; Target = $startScript; Desc = "Start Local AI Workstation" },
+            @{ Name = "Stop AI Stack.lnk";  Target = $stopScript;  Desc = "Stop Local AI Workstation and free VRAM/RAM" }
+        )) {
+            $lnk = $wsh.CreateShortcut((Join-Path $desktop $sc.Name))
+            $lnk.TargetPath = "powershell.exe"
+            $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$($sc.Target)`""
+            $lnk.WorkingDirectory = $RootDir
+            $lnk.Description = $sc.Desc
+            $lnk.Save()
+        }
+        Write-Host "[OK] Created Desktop shortcuts (Start AI Stack, Stop AI Stack)" -ForegroundColor Green
     } else {
-        Join-Path $RootDir "Start-KI-Stack.ps1"
+        Write-Host "[INFO] Desktop folder path is empty; skipping Desktop shortcut creation." -ForegroundColor DarkGray
     }
-    $stopScript = if (Test-Path -LiteralPath (Join-Path $RootDir "scripts\Stop-AI-Stack.ps1")) {
-        Join-Path $RootDir "scripts\Stop-AI-Stack.ps1"
-    } else {
-        Join-Path $RootDir "Stop-KI-Stack.ps1"
-    }
-    foreach ($sc in @(
-        @{ Name = "Start AI Stack.lnk"; Target = $startScript; Desc = "Start Local AI Workstation" },
-        @{ Name = "Stop AI Stack.lnk";  Target = $stopScript;  Desc = "Stop Local AI Workstation and free VRAM/RAM" }
-    )) {
-        $lnk = $wsh.CreateShortcut((Join-Path $desktop $sc.Name))
-        $lnk.TargetPath = "powershell.exe"
-        $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$($sc.Target)`""
-        $lnk.WorkingDirectory = $RootDir
-        $lnk.Description = $sc.Desc
-        $lnk.Save()
-    }
-    Write-Host "[OK] Created Desktop shortcuts (Start AI Stack, Stop AI Stack)" -ForegroundColor Green
 }
 
 Write-Host "[OK] Initialized stack configuration in $RootDir (modules: $($finalModules -join ', '), secrets generated/preserved without printing)." -ForegroundColor Green

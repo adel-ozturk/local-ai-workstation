@@ -1,0 +1,28 @@
+# Local AI Workstation
+
+> Modular, local-first multimodal AI workstation for Windows 11 (Ollama, Open WebUI, ComfyUI, llama-server, Docling RAG, SearXNG, CPU voice STT/TTS, MCP tools, air-gapped Jupyter sandbox) with a hardware-adaptive Agent Skill for 6 GB to 24+ GB NVIDIA GPUs and CPU-only hosts.
+
+## AI-Assisted Installation (Start Here)
+
+Do not follow the manual 12 GB RTX 4070 SUPER steps in `docs/setup.md` verbatim on other hardware. Follow the Agent Skill instead:
+
+- [Agent Skill Instructions (SKILL.md)](https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/skills/local-ai-workstation/SKILL.md): Complete 8-phase Windows 11 setup, upgrade, and diagnostic runbook.
+- [Agent Routing Rules (AGENTS.md)](https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/AGENTS.md): Quick entry rules for coding agents and web-chat assistants.
+- [Hardware Tiers & Sizing](https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/skills/local-ai-workstation/references/hardware-tiers.md): Automatic GPU VRAM (`T0`-`T5`), RAM, CUDA, and SageAttention rules.
+- [Curated Model Catalog (JSON)](https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/skills/local-ai-workstation/references/model-catalog.json): 28 curated Ollama LLMs, 5 RAG embedding models, 1 heavy MoE (`Qwen4-35B-A3B`), 5 ComfyUI image/video pipelines, and 9 Piper voice languages.
+- [Modules Reference](https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/skills/local-ai-workstation/references/modules.md): Optional modules (`core`, `rag`, `search`, `voice`, `heavy-llm`, `media`, `sandbox`, `lan-https`).
+
+### Install commands
+
+- Install the skill globally: `npx skills add adel-ozturk/local-ai-workstation`
+- Run hardware probe and plan first: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase plan -Json`
+- Apply after explicit user approval: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase apply -Modules <list> -Approved`
+- Lock offline mode and verify: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase verify`
+
+## Documentation
+
+- [README](https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/README.md): Architecture overview, threat model, measured benchmarks, and repo layout.
+- [Setup Guide](https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/docs/setup.md): Manual rebuild reference for the 12 GB RTX 4070 SUPER baseline.
+- [VRAM & Latency Notes](https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/docs/vram-notes.md): Measured VRAM budgets, throughput, Docker memory caps, and CPU voice latency.
+- [Troubleshooting](https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/docs/troubleshooting.md): Known bugs and fixes (Qwen-Edit NaNs, Wan 2.2 OOMs, firewall, mobile mic).
+- [Changelog](https://raw.githubusercontent.com/adel-ozturk/local-ai-workstation/main/CHANGELOG.md): Release history.

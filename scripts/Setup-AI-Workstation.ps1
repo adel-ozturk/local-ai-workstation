@@ -80,20 +80,8 @@ $fwScript = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "harden_firewall
 }
 
 $probePath = if (-not [string]::IsNullOrWhiteSpace($ProbeJson)) { $ProbeJson } else { Join-Path $RootDir "probe.json" }
-
-function Test-IsOneDrivePath([string]$TargetPath) {
-    $od = [string]$env:OneDrive
-    return ($TargetPath -match '(?i)(?:^|[\\/])OneDrive(?:\s*-\s*[^\\/]+)?(?:[\\/]|$)') -or (
-        -not [string]::IsNullOrWhiteSpace($od) -and $TargetPath.StartsWith($od, [System.StringComparison]::OrdinalIgnoreCase)
-    )
-}
-
-function Get-BlockedModuleNames($BlockedObj) {
-    if ($null -eq $BlockedObj) { return @() }
-    if ($BlockedObj -is [System.Collections.IDictionary]) { return @($BlockedObj.Keys) }
-    if ($BlockedObj -is [System.Array]) { return @($BlockedObj) }
-    return @($BlockedObj.PSObject.Properties.Name)
-}
+$existingCfgPath = Join-Path $RootDir "stack.config.json"
+$hasExistingCfg = Test-Path -LiteralPath $existingCfgPath
 
 if ($Phase -eq "diagnose") {
     & $testScript -RootDir $RootDir -Diagnose
@@ -129,7 +117,14 @@ if ($Phase -eq "plan") {
     }
 
     $suggestedPort = 3000
-    if ($probe.occupied_ports -and $probe.occupied_ports.PSObject.Properties["3000"] -and $probe.occupied_ports."3000") {
+    if ($hasExistingCfg) {
+        try {
+            $exCfg = Get-Content -LiteralPath $existingCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($exCfg.PSObject.Properties["webui_port"] -and $exCfg.webui_port) {
+                $suggestedPort = [int]$exCfg.webui_port
+            }
+        } catch {}
+    } elseif ($probe.occupied_ports -and $probe.occupied_ports.PSObject.Properties["3000"] -and $probe.occupied_ports."3000") {
         $suggestedPort = 3001
         $warnings.Add("Port 3000 is currently occupied by '$($probe.occupied_ports.'3000')'; defaulting suggested WebUI port to 3001.")
     }
@@ -212,7 +207,7 @@ if ($Phase -eq "apply") {
     if ($VoiceLanguages.Count -gt 0) { $initArgs["VoiceLanguages"] = $VoiceLanguages }
     if ($ComfyPipelines.Count -gt 0) { $initArgs["ComfyPipelines"] = $ComfyPipelines }
     if ($WebUiPort -gt 0) { $initArgs["WebUiPort"] = $WebUiPort }
-    elseif ($probe.occupied_ports -and $probe.occupied_ports.PSObject.Properties["3000"] -and $probe.occupied_ports."3000") {
+    elseif ((-not $hasExistingCfg) -and $probe.occupied_ports -and $probe.occupied_ports.PSObject.Properties["3000"] -and $probe.occupied_ports."3000") {
         $initArgs["WebUiPort"] = 3001
     }
     if ($LanMode) { $initArgs["LanMode"] = $true }
@@ -236,7 +231,8 @@ if ($Phase -eq "apply") {
 
     Write-Host "[5/6] Checking Windows Firewall rules..." -ForegroundColor Cyan
     $existingFw = @(Get-NetFirewallRule -DisplayName 'AI-Stack:*' -ErrorAction SilentlyContinue)
-    $fwSig = "$lanEnabled|$($cfg.lan_subnet)|$finalPort"
+    $hasVeth = (@(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -like 'vEthernet*' })).Count -gt 0
+    $fwSig = "$lanEnabled|$($cfg.lan_subnet)|$finalPort|pinned=$hasVeth"
     $fwSigFile = Join-Path $paths.DockerDir ".last_fw_sig"
     $prevFwSig = if (Test-Path -LiteralPath $fwSigFile) { (Get-Content -LiteralPath $fwSigFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
     $needsFwUpdate = ($existingFw.Count -eq 0) -or ($prevFwSig -ne $fwSig)
@@ -298,6 +294,14 @@ if ($Phase -eq "verify") {
     }
 
     Write-Host "[3/3] Running strict post-install verification..." -ForegroundColor Cyan
+    $fwSigFileVerify = Join-Path $paths.DockerDir ".last_fw_sig"
+    if (Test-Path -LiteralPath $fwSigFileVerify) {
+        $verifyFwSig = (Get-Content -LiteralPath $fwSigFileVerify -Raw -ErrorAction SilentlyContinue).Trim()
+        $hasVethNow = (@(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -like 'vEthernet*' })).Count -gt 0
+        if ($verifyFwSig -like '*|pinned=False' -and $hasVethNow) {
+            Write-Host "[WARN] Firewall Allow rules were applied before WSL2 started (unpinned). Re-run '$fwScript' as Administrator (or '-Phase apply -Approved') to pin them to vEthernet*." -ForegroundColor Yellow
+        }
+    }
     & $testScript -RootDir $RootDir -Strict
     exit $LASTEXITCODE
 }

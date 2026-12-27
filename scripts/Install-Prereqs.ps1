@@ -175,24 +175,7 @@ foreach ($k in $ollamaVars.Keys) {
 Write-Host "[OK] Configured OLLAMA_* User env vars (OLLAMA_MODELS=$targetModelsDir)" -ForegroundColor Green
 
 # Restart Ollama so the running daemon picks up OLLAMA_HOST=0.0.0.0:11434 and OLLAMA_MODELS immediately
-Get-Process -Name "ollama", "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 1
-$ollamaApp = "$env:LOCALAPPDATA\Programs\Ollama\ollama app.exe"
-Invoke-WithScopedEnv -SetEnv $ollamaVars -ScriptBlock {
-    if (Test-Path -LiteralPath $ollamaApp) {
-        Start-Process -FilePath $ollamaApp -WindowStyle Minimized
-    } elseif (Get-Command ollama -ErrorAction SilentlyContinue) {
-        Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden
-    }
-}
-$ollamaUp = $false
-for ($i = 0; $i -lt 30; $i++) {
-    Start-Sleep -Seconds 1
-    try {
-        $r = Invoke-WebRequest -Uri "http://127.0.0.1:11434/api/version" -TimeoutSec 2 -UseBasicParsing -ErrorAction Stop
-        if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 400) { $ollamaUp = $true; break }
-    } catch {}
-}
+$ollamaUp = Start-OllamaHost -ExtraEnv $ollamaVars -TimeoutSeconds 30 -Restart
 if ($ollamaUp) {
     Write-Host "[OK] Ollama restarted with updated env (0.0.0.0:11434, models=$targetModelsDir)" -ForegroundColor Green
 } else {

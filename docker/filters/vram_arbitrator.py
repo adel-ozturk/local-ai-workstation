@@ -174,6 +174,7 @@ class Filter:
                 if 200 <= code < 300:
                     unloaded.append(mid)
             if unloaded:
+                unloaded_ok = False
                 for _ in range(25):
                     cst, check = self._http_json(f"{llama_url}/models", timeout=1.5, bearer=key)
                     if cst == 200 and isinstance(check, dict):
@@ -188,8 +189,11 @@ class Filter:
                             in ("loaded", "loading")
                         ]
                         if not still:
+                            unloaded_ok = True
                             break
                     time.sleep(0.15)
+                if not unloaded_ok:
+                    logger.warning("Timed out waiting for llama-server to unload %s before Ollama load", unloaded)
 
     async def inlet(
         self,

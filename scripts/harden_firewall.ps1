@@ -10,6 +10,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+$commonMod = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "Common.psm1")) {
+    Join-Path $PSScriptRoot "Common.psm1"
+} else {
+    Join-Path $PSScriptRoot "scripts\Common.psm1"
+}
+Import-Module $commonMod -Force
+
 function ConvertTo-UInt32([string]$Ip) {
     $bytes = ([System.Net.IPAddress]::Parse($Ip)).GetAddressBytes()
     if ($bytes.Length -ne 4) { throw "Expected IPv4 address: $Ip" }
@@ -102,28 +109,21 @@ foreach ($rule in $openRules) {
 # 2. Remove previous rules created by this script (including legacy KI-Setup:* prefix) for idempotency.
 Get-NetFirewallRule -DisplayName 'KI-Setup:*', 'AI-Stack:*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 
-# 3. Allow loopback + active WSL2/Hyper-V vEthernet subnets only (avoids opening all of 172.16.0.0/12 to VPN/virtual NICs).
+# 3. Allow loopback + full WSL2 NAT pool (survives wsl --shutdown / reboot /20 rotation)
+#    while pinning Allow rules strictly to active vEthernet* adapters when present.
 $vEthIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
     $_.InterfaceAlias -like 'vEthernet*'
 })
 $vEthAliases = @($vEthIps | Select-Object -ExpandProperty InterfaceAlias -Unique)
-$vEthSubnets = New-Object System.Collections.Generic.List[string]
+$wslSubnets = @('127.0.0.1/32', '172.16.0.0/12', '192.168.65.0/24', '192.168.112.0/20')
 foreach ($ip in $vEthIps) {
-    $ipBytes = ([System.Net.IPAddress]::Parse($ip.IPAddress)).GetAddressBytes()
-    $maskInt = [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - $ip.PrefixLength))
-    $maskBytes = [System.BitConverter]::GetBytes($maskInt)
-    [Array]::Reverse($maskBytes)
-    $netBytes = for ($i = 0; $i -lt 4; $i++) { $ipBytes[$i] -band $maskBytes[$i] }
-    $cidr = "$(($netBytes -join '.'))/$($ip.PrefixLength)"
-    if (-not $vEthSubnets.Contains($cidr)) {
-        $vEthSubnets.Add($cidr)
+    $cidr = Get-Ipv4Cidr -IpAddress $ip.IPAddress -PrefixLength ([int]$ip.PrefixLength)
+    if ($wslSubnets -notcontains $cidr) {
+        $wslSubnets += $cidr
     }
 }
-$wslSubnets = if ($vEthSubnets.Count -gt 0) {
-    @('127.0.0.1/32', '192.168.65.0/24') + $vEthSubnets.ToArray()
-} else {
-    Write-Host "[WARN] No active vEthernet (WSL2) adapter found yet; falling back to default WSL2 CIDRs (re-run harden_firewall.ps1 once Docker/WSL2 is running to lock strictly to the active vEthernet /20 subnet)." -ForegroundColor Yellow
-    @('127.0.0.1/32', '172.16.0.0/12', '192.168.65.0/24', '192.168.112.0/20')
+if ($vEthAliases.Count -eq 0) {
+    Write-Host "[WARN] No active vEthernet (WSL2) adapter found yet; Allow rules are not interface-pinned (re-run harden_firewall.ps1 once Docker/WSL2 is running to pin them to vEthernet*)." -ForegroundColor Yellow
 }
 Write-Host "[INFO] Allowed loopback/WSL2 subnets: $($wslSubnets -join ', ') (vEthernet interfaces: $(if ($vEthAliases.Count -gt 0) { $vEthAliases -join ', ' } else { 'none-detected-yet' }))" -ForegroundColor DarkCyan
 

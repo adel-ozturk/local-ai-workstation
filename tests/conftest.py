@@ -9,9 +9,39 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def resolve_repo_path(rel: str) -> Path:
+    norm = rel.replace("\\", "/")
+    exact_map = {
+        "docker/Caddyfile.example": "open-webui/Caddyfile",
+        "scripts/Start-AI-Stack.ps1": "Start-KI-Stack.ps1",
+        "scripts/Stop-AI-Stack.ps1": "Stop-KI-Stack.ps1",
+        "scripts/harden_firewall.ps1": "harden_firewall.ps1",
+        "AGENTS.md": "scripts/PUBLIC_AGENTS.md",
+        "CLAUDE.md": "scripts/PUBLIC_AGENTS.md",
+        ".github/copilot-instructions.md": "scripts/PUBLIC_AGENTS.md",
+        ".cursor/rules/local-ai-workstation.mdc": "scripts/PUBLIC_AGENTS.md",
+    }
+    # In the private source workspace, prefer public equivalents over private maintainer AGENTS.md.
+    if (REPO_ROOT / "open-webui").is_dir() and norm in exact_map:
+        mapped = REPO_ROOT / exact_map[norm]
+        if mapped.is_file():
+            return mapped
     path = REPO_ROOT / rel
     if path.is_file():
         return path
+    # Map remaining GitHub export paths back to live workspace layout when running inside source root.
+    candidates: list[str] = []
+    if norm in exact_map:
+        candidates.append(exact_map[norm])
+    if norm.startswith("docker/"):
+        candidates.append("open-webui/" + norm[len("docker/"):])
+    elif norm.startswith("comfyui/"):
+        candidates.append("ComfyUI/" + norm[len("comfyui/"):])
+    elif norm.startswith("ollama/"):
+        candidates.append(norm[len("ollama/"):])
+    for cand in candidates:
+        cpath = REPO_ROOT / cand
+        if cpath.is_file():
+            return cpath
     raise FileNotFoundError(f"{rel} does not exist under {REPO_ROOT}")
 
 

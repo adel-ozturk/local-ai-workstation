@@ -81,43 +81,42 @@ if ($ollamaRunning) {
         Start-Sleep -Seconds 1
     }
 }
-if (-not $ollamaRunning -or $ollamaLoopbackOnly) {
+    if (-not $ollamaRunning -or $ollamaLoopbackOnly) {
     if (-not $ollamaLoopbackOnly) { Write-Host "[1/5] Starting Ollama server..." -ForegroundColor Yellow }
-    $ollamaApp = "$env:LOCALAPPDATA\Programs\Ollama\ollama app.exe"
-    $ollamaLaunchEnv = @{ OLLAMA_HOST = "0.0.0.0:11434" }
-    foreach ($uk in @("OLLAMA_MODELS","OLLAMA_FLASH_ATTENTION","OLLAMA_KV_CACHE_TYPE","OLLAMA_GPU_OVERHEAD","OLLAMA_CONTEXT_LENGTH","OLLAMA_MAX_LOADED_MODELS","OLLAMA_NUM_PARALLEL","OLLAMA_KEEP_ALIVE","OLLAMA_NOHISTORY")) {
-        $uv = [Environment]::GetEnvironmentVariable($uk, "User")
-        if (-not [string]::IsNullOrWhiteSpace($uv)) { $ollamaLaunchEnv[$uk] = $uv }
-    }
-    Invoke-WithScopedEnv -SetEnv $ollamaLaunchEnv -RemoveEnv @("WEBUI_SECRET_KEY", "JUPYTER_TOKEN", "LLAMA_SERVER_API_KEY", "LLAMA_API_KEY") -ScriptBlock {
-        if (Test-Path $ollamaApp) {
-            Start-Process -FilePath $ollamaApp -WindowStyle Minimized
-        } else {
-            Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden
-        }
-    }
-    $ok = $false
-    for ($i = 0; $i -lt 30; $i++) {
-        Start-Sleep -Seconds 1
-        if (Test-HttpOk "http://127.0.0.1:11434/api/version") { $ok = $true; break }
-    }
+    $ok = Start-OllamaHost -TimeoutSeconds 30 -Restart:$ollamaLoopbackOnly
     if ($ok) { Write-Host "      [OK] Ollama ready (0.0.0.0:11434)" -ForegroundColor Green }
     else     { Write-Host "      [WARN] Ollama is not responding yet on port 11434" -ForegroundColor Red }
 } else {
     Write-Host "[1/5] Ollama is already running (0.0.0.0:11434)" -ForegroundColor Green
 }
 
+# Compute llama-server API key hash once for both Step [2/5] (llama-server) and Step [5/5] (ComfyUI)
+$shaLlamaKey = [System.Security.Cryptography.SHA256]::Create()
+$curLlamaKeyHash = ([BitConverter]::ToString($shaLlamaKey.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]$secrets["LLAMA_SERVER_API_KEY"]))) -replace '-', '').ToLowerInvariant()
+$shaLlamaKey.Dispose()
+
 # 3. Ensure llama-server router mode is running (only when heavy-llm module is enabled).
 if ($heavyLlmEnabled) {
     if (Test-Path $llamaLauncher) {
-        if (-not (Test-HttpOk "http://127.0.0.1:8085/health")) {
+        $llamaRouterKeyHashFile = Join-Path $paths.LlamaDir ".last_llama_key_hash"
+        $prevLlamaRouterKeyHash = if (Test-Path -LiteralPath $llamaRouterKeyHashFile) { (Get-Content -LiteralPath $llamaRouterKeyHashFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
+        $llamaUp = Test-HttpOk "http://127.0.0.1:8085/health"
+        if ($llamaUp -and $prevLlamaRouterKeyHash -ne "" -and $prevLlamaRouterKeyHash -ne $curLlamaKeyHash) {
+            Write-Host "[2/5] LLAMA_SERVER_API_KEY rotated; restarting llama-server..." -ForegroundColor Yellow
+            Get-Process -Name "llama-server" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 1
+            $llamaUp = Test-HttpOk "http://127.0.0.1:8085/health"
+        }
+        if (-not $llamaUp) {
             Write-Host "[2/5] Starting llama-server router (port 8085, 0 MiB idle VRAM)..." -ForegroundColor Yellow
             try {
                 & $llamaLauncher -Silent -ApiKey $secrets["LLAMA_SERVER_API_KEY"]
+                Write-Utf8NoBomLf -Path $llamaRouterKeyHashFile -Content "$curLlamaKeyHash`n"
             } catch {
                 Write-Host "      [WARN] llama-server skipped: $($_.Exception.Message)" -ForegroundColor Yellow
             }
         } else {
+            if ($prevLlamaRouterKeyHash -eq "") { Write-Utf8NoBomLf -Path $llamaRouterKeyHashFile -Content "$curLlamaKeyHash`n" }
             Write-Host "[2/5] llama-server is already running (127.0.0.1:8085)" -ForegroundColor Green
         }
     }
@@ -291,7 +290,7 @@ if ($webuiReady) {
         $sha.Dispose()
         $hashFile = Join-Path $dockerDir ".last_sync_hash"
         $prevHash = if (Test-Path -LiteralPath $hashFile) { (Get-Content -LiteralPath $hashFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
-        if ((-not $BootstrapOnline) -and (($prevHash -ne "" -and $prevHash -ne $curHash) -or $deactivatedRemoved)) {
+        if (($prevHash -ne "" -and $prevHash -ne $curHash) -or $deactivatedRemoved) {
             Write-Host "      [INFO] Modular config changed; restarting open-webui to reload synced SQLite config..." -ForegroundColor DarkCyan
             docker restart open-webui *> $null
             $restartedOk = $false
@@ -315,23 +314,13 @@ if ($webuiReady) {
 
 # 6. Start native ComfyUI (only when media module is enabled) with ONLY LLAMA_SERVER_API_KEY.
 if ($mediaEnabled) {
-    $shaKey = [System.Security.Cryptography.SHA256]::Create()
-    $curLlamaKeyHash = ([BitConverter]::ToString($shaKey.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]$secrets["LLAMA_SERVER_API_KEY"]))) -replace '-', '').ToLowerInvariant()
-    $shaKey.Dispose()
     $llamaKeyHashFile = Join-Path $comfyDir ".last_llama_key_hash"
     $prevLlamaKeyHash = if (Test-Path -LiteralPath $llamaKeyHashFile) { (Get-Content -LiteralPath $llamaKeyHashFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
     $comfyRunning = Test-HttpOk "http://127.0.0.1:8188/system_stats"
     if ($comfyRunning -and $prevLlamaKeyHash -ne "" -and $prevLlamaKeyHash -ne $curLlamaKeyHash) {
         Write-Host "[5/5] LLAMA_SERVER_API_KEY rotated; restarting ComfyUI so ollama_vram_guard picks up the new key..." -ForegroundColor Yellow
-        $comfyPidFileRot = Join-Path $comfyDir "comfyui.pid"
-        if (Test-Path -LiteralPath $comfyPidFileRot) {
-            $rawPidRot = "$(Get-Content -LiteralPath $comfyPidFileRot -Raw -ErrorAction SilentlyContinue)".Trim()
-            $parsedPidRot = 0
-            if ([int]::TryParse($rawPidRot, [ref]$parsedPidRot) -and $parsedPidRot -gt 0) {
-                Stop-Process -Id $parsedPidRot -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Seconds 2
-            }
-        }
+        $null = Stop-ComfyUiProcess -ComfyDir $comfyDir
+        Start-Sleep -Seconds 2
         $comfyRunning = Test-HttpOk "http://127.0.0.1:8188/system_stats"
     }
     if (-not $comfyRunning) {
@@ -379,33 +368,10 @@ if ($mediaEnabled) {
         Write-Host "[5/5] ComfyUI is already running (127.0.0.1:8188)" -ForegroundColor Green
     }
 } else {
-    $stoppedStaleComfy = $false
-    $comfyPidFile = Join-Path $comfyDir "comfyui.pid"
-    if (Test-Path -LiteralPath $comfyPidFile) {
-        $rawPid = "$(Get-Content -LiteralPath $comfyPidFile -Raw -ErrorAction SilentlyContinue)".Trim()
-        $parsedPid = 0
-        if ([int]::TryParse($rawPid, [ref]$parsedPid) -and $parsedPid -gt 0) {
-            $cp = Get-Process -Id $parsedPid -ErrorAction SilentlyContinue
-            if ($cp -and $cp.ProcessName -like 'python*') {
-                Stop-Process -Id $cp.Id -Force -ErrorAction SilentlyContinue
-                $stoppedStaleComfy = $true
-                Write-Host "[5/5] Stopped stale ComfyUI PID $($cp.Id) from comfyui.pid (media module disabled)" -ForegroundColor DarkGray
-            }
-        }
-        Remove-Item -LiteralPath $comfyPidFile -Force -ErrorAction SilentlyContinue
-    }
-    if (-not $stoppedStaleComfy) {
-        $staleComfy = Get-NetTCPConnection -LocalPort 8188 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($staleComfy -and $staleComfy.OwningProcess -gt 0) {
-            $cp = Get-Process -Id $staleComfy.OwningProcess -ErrorAction SilentlyContinue
-            if ($cp -and $cp.ProcessName -like 'python*') {
-                Stop-Process -Id $cp.Id -Force -ErrorAction SilentlyContinue
-                $stoppedStaleComfy = $true
-                Write-Host "[5/5] Stopped stale ComfyUI PID $($cp.Id) (media module disabled)" -ForegroundColor DarkGray
-            }
-        }
-    }
-    if (-not $stoppedStaleComfy) {
+    $stoppedPids = @(Stop-ComfyUiProcess -ComfyDir $comfyDir)
+    if ($stoppedPids.Count -gt 0) {
+        Write-Host "[5/5] Stopped stale ComfyUI PID(s) $($stoppedPids -join ', ') (media module disabled)" -ForegroundColor DarkGray
+    } else {
         Write-Host "[5/5] ComfyUI disabled (media module not active)" -ForegroundColor DarkGray
     }
 }

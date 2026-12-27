@@ -338,7 +338,10 @@ def _fetch_pinned_hop(
                     buf.extend(chunk)
 
                 encoding = resp.encoding or "utf-8"
-                decoded = buf.decode(encoding, errors="replace")
+                try:
+                    decoded = buf.decode(encoding, errors="replace")
+                except LookupError:
+                    decoded = buf.decode("utf-8", errors="replace")
                 if ctype.startswith(HTML_CONTENT_PREFIXES):
                     soup = BeautifulSoup(decoded, "html.parser")
                     for tag in soup(["script", "style", "noscript", "svg", "nav", "footer"]):

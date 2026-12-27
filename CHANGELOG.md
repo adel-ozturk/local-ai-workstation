@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.4.1] - 2026-12-27
+### Added
+- Added root `llms.txt` machine-readable index for web-crawling AI assistants and synced it via `publish-github.ps1` / `verify-truth.ps1`.
+
+### Fixed
+- Kept the full WSL2 NAT pool (`172.16.0.0/12`, `192.168.65.0/24`, `192.168.112.0/20`) in `harden_firewall.ps1`'s `$wslSubnets` while pinning Allow rules to active `vEthernet*` interfaces, so Docker keeps reaching `:11434`, `:8085`, and `:8188` after `wsl --shutdown` or reboots.
+- Guarded `[Environment]::GetFolderPath("Desktop")` in `scripts/Uninstall-AI-Stack.ps1` and `scripts/Init-StackConfig.ps1` so empty/headless Desktop paths skip shortcuts instead of throwing before cleanup finishes.
+- Fixed `docker/tts-router/app.py`: Unicode `WORD_RE` (`[^\W\d_]+`) so accented words in `fr/es/pl/pt` match, gated `de/en/tr` scoring on `VOICE_LANGUAGES` so disabled languages cannot hijack `auto`, collapsed `auto`/`auto_hq`/`auto_male` waterfalls into a shared `AUTO_VOICE_PREFS` lookup, removed redundant `_VOICE_LOCK`, and cached `voices.json` by `(MODELS_DIR, st_mtime_ns, st_size)`.
+- Caught `LookupError` on unknown HTTP charsets in `docker/mcp-tools/server.py` `fetch_webpage_text`, falling back to UTF-8 replacement decoding.
+- Scoped `HF_TOKEN` in `scripts/Install-ModuleAssets.ps1` strictly to `https://huggingface.co/*` and passed it via `curl.exe -K -` stdin instead of CLI arguments; appended safe `COMFYUI_FLAGS` (without `--use-sage-attention`) to `.env` when SageAttention fails and `COMFYUI_FLAGS` is absent; unified planning and disk preflight into one deduplicated plan.
+- Verified `ProcessName -like 'python*'` (with port `8188` listener fallback) before stopping ComfyUI on `LLAMA_SERVER_API_KEY` rotation in `Start-KI-Stack.ps1`.
+- Added the `<32 GB` RAM gate to `T5` in `scripts/Probe-Hardware.ps1` (blocks `heavy-llm`, drops `qwen-edit`/`wan-video`, picks `gemma4:12b`).
+- Prevented `scripts/Setup-AI-Workstation.ps1` from auto-bumping port `3000` to `3001` on Day-2 runs when `stack.config.json` already exists.
+- Ignored `probe.json`, `.last_sync_hash`, `.last_fw_sig`, and `.last_llama_key_hash` in `.gitignore`.
+- Extracted shared `Get-Ipv4Cidr`, `Test-IsOneDrivePath`, `Get-BlockedModuleNames`, and `Start-OllamaHost` into `scripts/Common.psm1` and replaced duplicated copies across `harden_firewall.ps1`, `Probe-Hardware.ps1`, `Init-StackConfig.ps1`, `Setup-AI-Workstation.ps1`, `Install-Prereqs.ps1`, `Install-ModuleAssets.ps1`, and `Start-KI-Stack.ps1`.
+- Fixed `tests/test_vram_guard.py` `FakeQueue` to use `get_current_queue_volatile` and added a `task_done()` fail-safe cleanup test.
+- Fixed `scripts/Install-ModuleAssets.ps1` falsy checks on `cuda_version = 0.0` and `pytorch_cuda_index = ""` (so older CUDA `< 12.4` / CPU-only hosts never fall back to `cu130`) and guarded optional `voice_languages`/`comfyui_pipelines` manifest lookups under StrictMode.
+- Recorded `pinned=<bool>` in `.last_fw_sig` in `scripts/Setup-AI-Workstation.ps1` so fresh installs detect unpinned firewall rules once WSL2 starts; restarted `open-webui` on Day-2 config hash changes even under `-BootstrapOnline` and restarted `llama-server` on `LLAMA_SERVER_API_KEY` rotation in `Start-KI-Stack.ps1`.
+- Scoped `scripts/audit-secrets.ps1` and `scripts/publish-github.ps1` `.env` secret extraction to `KEY|TOKEN|SECRET|PASSWORD` keys (and added `LLAMA_SERVER_API_KEY`/`LLAMA_API_KEY` pattern detection).
+- Added `+2 GiB` iGPU RAM tolerance in `scripts/Probe-Hardware.ps1` and `scripts/Get-CuratedModels.ps1`, decimal `memory=` parsing in `scripts/Init-StackConfig.ps1`, and shared `Get-DesktopPath` (try/catch-guarded) + `Stop-ComfyUiProcess` in `scripts/Common.psm1`.
+- Fixed `whisper-dictation` reliability bugs (`audio.py` mic failure cleanup, `app.py` VK-first `_normalize_key` + dead import/hotkey config removal, `engine.py` backslash-safe regex replacement, `hud.py` 64-bit `HWND` ctypes signatures), added `whisper-dictation/test_whisper_dictation.py`, logged `llama-server` unload timeouts in `open-webui/filters/vram_arbitrator.py`, and made `tests/conftest.py` and `tests/test_scripts.ps1` portable across both workspaces.
+
 ## [1.4.0] - 2026-12-26
 ### Added
 - Added modular Windows setup Agent Skill (`skills/local-ai-workstation/SKILL.md` + `references/{modules.md,hardware-tiers.md,model-guide.md,model-catalog.json,troubleshooting-playbook.md}` + `.agents/skills.json`) with a live-verified catalog of 28 Ollama models, 5 embedding models, and 9 Piper voice languages (`voices.json` auto-generation).

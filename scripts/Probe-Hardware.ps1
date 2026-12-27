@@ -13,6 +13,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
 
+$commonMod = Join-Path $PSScriptRoot "Common.psm1"
+if (Test-Path -LiteralPath $commonMod) {
+    Import-Module $commonMod -Force
+}
+
 function Try-ParseInt([string]$Raw, [int]$Default = 0) {
     $out = 0
     if ($Raw -and [int]::TryParse($Raw.Trim(), [ref]$out)) { return $out }
@@ -124,7 +129,7 @@ function Get-RecommendedTier {
         $voiceModel = "gemma4-voice:e4b"
         $sageFlag = if ($useSage) { "--use-sage-attention " } else { "" }
         $comfyFlags = "--listen 0.0.0.0 --port 8188 --reserve-vram 0.4 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
-        if ($RamGiB -ge 32) {
+        if ($RamGiB -ge 30) {
             $pipelines = @("z-image", "chroma", "qwen-edit", "wan-video")
             $recModules = @("core", "rag", "search", "heavy-llm", "voice", "media", "sandbox")
         } else {
@@ -144,7 +149,7 @@ function Get-RecommendedTier {
         $voiceModel = "gemma4-voice:e4b"
         $sageFlag = if ($useSage) { "--use-sage-attention " } else { "" }
         $comfyFlags = "--listen 0.0.0.0 --port 8188 --reserve-vram 0.4 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
-        if ($RamGiB -ge 32) {
+        if ($RamGiB -ge 30) {
             $pipelines = @("z-image", "chroma", "qwen-edit", "wan-video")
             $recModules = @("core", "rag", "search", "heavy-llm", "voice", "media", "sandbox")
         } else {
@@ -154,19 +159,25 @@ function Get-RecommendedTier {
         }
     } else {
         $tier = "T5"
-        $chatModel = "gemma4:26b"
+        $chatModel = if ($RamGiB -ge 30) { "gemma4:26b" } else { "gemma4:12b" }
         $embedModel = "bge-m3:latest"
         $ctxLen = 32768
         $maxLoaded = 2
         $voiceModel = "gemma4-voice:e4b"
         $sageFlag = if ($useSage) { "--use-sage-attention " } else { "" }
         $comfyFlags = "--listen 0.0.0.0 --port 8188 --reserve-vram 0.4 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
-        $pipelines = if ($RamGiB -ge 32) { @("z-image", "chroma", "qwen-edit", "wan-video") } else { @("z-image", "chroma", "qwen-edit") }
-        $recModules = @("core", "rag", "search", "heavy-llm", "voice", "media", "sandbox")
+        if ($RamGiB -ge 30) {
+            $pipelines = @("z-image", "chroma", "qwen-edit", "wan-video")
+            $recModules = @("core", "rag", "search", "heavy-llm", "voice", "media", "sandbox")
+        } else {
+            $pipelines = @("z-image", "chroma")
+            $recModules = @("core", "rag", "search", "voice", "media")
+            $blocked["heavy-llm"] = "qwen4-35b-a3b requires 32 GB+ system RAM."
+        }
     }
 
-    # Apply <16 GB system RAM guard across ALL GPU tiers so 8 GB RAM hosts aren't starved
-    if ($RamGiB -lt 16) {
+    # Apply <16 GB system RAM guard across ALL GPU tiers (14 GiB threshold accounts for iGPU-reserved RAM)
+    if ($RamGiB -lt 14) {
         $blocked["rag"] = "Less than 16 GB system RAM; Docling + reranker may starve the host."
         $blocked["voice"] = "Less than 16 GB system RAM; CPU Whisper + Piper adds ~2.4 GiB."
         $blocked["sandbox"] = "Less than 16 GB system RAM."
@@ -388,12 +399,7 @@ if ($defRoute) {
         $lanInfo.interface = $ipObj.InterfaceAlias
         $lanInfo.ip = $ipObj.IPAddress
         $lanInfo.prefix_length = [int]$ipObj.PrefixLength
-        $ipBytes = ([System.Net.IPAddress]::Parse($ipObj.IPAddress)).GetAddressBytes()
-        $maskInt = [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - $ipObj.PrefixLength))
-        $maskBytes = [System.BitConverter]::GetBytes($maskInt)
-        [Array]::Reverse($maskBytes)
-        $netBytes = for ($i = 0; $i -lt 4; $i++) { $ipBytes[$i] -band $maskBytes[$i] }
-        $lanInfo.subnet_cidr = "$(($netBytes -join '.'))/$($ipObj.PrefixLength)"
+        $lanInfo.subnet_cidr = Get-Ipv4Cidr -IpAddress $ipObj.IPAddress -PrefixLength ([int]$ipObj.PrefixLength)
         $lanInfo.dhcp_enabled = ($ipObj.PrefixOrigin -eq 'Dhcp')
     }
     $prof = try { Get-NetConnectionProfile -InterfaceIndex $defRoute.InterfaceIndex -ErrorAction Stop | Select-Object -First 1 } catch { $null }
@@ -417,12 +423,7 @@ if ([string]::IsNullOrWhiteSpace($lanInfo.ip)) {
                 $lanInfo.interface = $nic.Name
                 $lanInfo.ip = $uni.Address.ToString()
                 $lanInfo.prefix_length = [int]$uni.PrefixLength
-                $ipBytes = $uni.Address.GetAddressBytes()
-                $maskInt = [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - $uni.PrefixLength))
-                $maskBytes = [System.BitConverter]::GetBytes($maskInt)
-                [Array]::Reverse($maskBytes)
-                $netBytes = for ($i = 0; $i -lt 4; $i++) { $ipBytes[$i] -band $maskBytes[$i] }
-                $lanInfo.subnet_cidr = "$(($netBytes -join '.'))/$($uni.PrefixLength)"
+                $lanInfo.subnet_cidr = Get-Ipv4Cidr -IpAddress $lanInfo.ip -PrefixLength ([int]$uni.PrefixLength)
                 break
             }
         }

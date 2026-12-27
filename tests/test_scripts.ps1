@@ -83,8 +83,12 @@ finally {
     Remove-Item -LiteralPath $tmpEnv -Force -ErrorAction SilentlyContinue
 }
 
-# 3. Unit-test CIDR inverter from scripts/harden_firewall.ps1 via AST extraction
-$fwPath = Join-Path $repoRoot "scripts\harden_firewall.ps1"
+# 3. Unit-test CIDR inverter from harden_firewall.ps1 via AST extraction
+$fwPath = if (Test-Path -LiteralPath (Join-Path $repoRoot "scripts\harden_firewall.ps1")) {
+    Join-Path $repoRoot "scripts\harden_firewall.ps1"
+} else {
+    Join-Path $repoRoot "harden_firewall.ps1"
+}
 if (Test-Path -LiteralPath $fwPath) {
     $tokens = $null
     $parseErrors = $null
@@ -261,15 +265,33 @@ if (Test-Path -LiteralPath $initPath) {
     }
 }
 
-# 7. Dry-run Install-ModuleAssets.ps1 -Json disk preflight & multilingual voices.json planning
+# 7. Dry-run Install-ModuleAssets.ps1 -Json disk preflight & multilingual voices.json planning (in clean temp root)
 $installAssetsPath = Join-Path $repoRoot "scripts\Install-ModuleAssets.ps1"
+$catJsonPath = Join-Path $repoRoot "skills\local-ai-workstation\references\model-catalog.json"
 if (Test-Path -LiteralPath $installAssetsPath) {
-    $t2Json = & $installAssetsPath -RootDir $repoRoot -Tier "T2" -Modules "core,voice,media" -ChatModels "gemma4:e4b,qwen2.5-coder:7b" -VoiceLanguages "en,es,fr" -ComfyPipelines "z-image-gguf,chroma" -DryRun -Json | ConvertFrom-Json
-    Assert-True ($t2Json.total_download_gb -gt 30 -and $t2Json.estimated_c_docker_gb -ge 15 -and $t2Json.comfyui_dir -like "*ComfyUI-app") "Install-ModuleAssets -DryRun -Json splits quoted CSV, computes Ollama + C: Docker GB, and uses ComfyUI-app"
-    Assert-True ((@($t2Json.extra_voices_json_entries) -contains "davefx") -and (@($t2Json.extra_voices_json_entries) -contains "siwis")) "Install-ModuleAssets plans voices.json entries for es/fr"
+    $cleanAssetsRoot = Join-Path $env:TEMP ("ai_assets_dry_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path (Join-Path $cleanAssetsRoot "comfyui") -Force | Out-Null
+    try {
+        $t2Json = & $installAssetsPath -RootDir $cleanAssetsRoot -CatalogPath $catJsonPath -Tier "T2" -Modules "core,voice,media" -ChatModels "gemma4:e4b,qwen2.5-coder:7b" -VoiceLanguages "en,es,fr" -ComfyPipelines "z-image-gguf,chroma" -DryRun -Json | ConvertFrom-Json
+        Assert-True ($t2Json.total_download_gb -gt 30 -and $t2Json.estimated_c_docker_gb -ge 15 -and $t2Json.comfyui_dir -like "*ComfyUI-app") "Install-ModuleAssets -DryRun -Json splits quoted CSV, computes Ollama + C: Docker GB, and uses ComfyUI-app"
+        Assert-True ((@($t2Json.extra_voices_json_entries) -contains "davefx") -and (@($t2Json.extra_voices_json_entries) -contains "siwis")) "Install-ModuleAssets plans voices.json entries for es/fr"
 
-    $t3Json = & $installAssetsPath -RootDir $repoRoot -Tier "T3" -Modules @("core", "heavy-llm", "media") -ComfyPipelines @("wan-video") -DryRun -Json | ConvertFrom-Json
-    Assert-True ($t3Json.total_download_gb -gt 55 -and $t3Json.download_count -ge 15) "Install-ModuleAssets -DryRun -Json includes heavy-llm and wan-video + MMAudio"
+        $t3Json = & $installAssetsPath -RootDir $cleanAssetsRoot -CatalogPath $catJsonPath -Tier "T3" -Modules @("core", "heavy-llm", "media") -ComfyPipelines @("wan-video") -DryRun -Json | ConvertFrom-Json
+        Assert-True ($t3Json.total_download_gb -gt 55 -and $t3Json.download_count -ge 15) "Install-ModuleAssets -DryRun -Json includes heavy-llm and wan-video + MMAudio"
+
+        # Old CUDA / CPU-only stack.config.json (cuda_version=0.0, pytorch_cuda_index="") must NOT fall back to cu130
+        @{ tier = "T0"; modules = @("core", "media"); cuda_version = 0.0; pytorch_cuda_index = ""; use_sage_attention = $false } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $cleanAssetsRoot "stack.config.json") -Encoding UTF8
+        $emptyCudaBlocked = $false
+        try {
+            & $installAssetsPath -RootDir $cleanAssetsRoot -CatalogPath $catJsonPath -DryRun | Out-Null
+        } catch {
+            $emptyCudaBlocked = ($_.Exception.Message -like "*pytorch_cuda_index*")
+        }
+        Assert-True $emptyCudaBlocked "Install-ModuleAssets preserves empty pytorch_cuda_index and blocks CUDA < 12.4"
+    } finally {
+        Remove-Item -LiteralPath $cleanAssetsRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # 8. Unit-test Get-CuratedModels.ps1 filtering by VRAM, RAM, and RequireTools
@@ -372,6 +394,73 @@ if (Test-Path -LiteralPath $installAssetsPath) {
         Remove-Item -LiteralPath $emptyDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
+
+# 11. Regression tests for shared helpers, T5 16GB RAM gate, Day-2 port 3000 preservation, ComfyUI weight dedup, and WSL2 firewall pool
+Assert-True ($null -ne (Get-Command Get-Ipv4Cidr -ErrorAction SilentlyContinue)) "Common.psm1 exports Get-Ipv4Cidr"
+Assert-True ($null -ne (Get-Command Test-IsOneDrivePath -ErrorAction SilentlyContinue)) "Common.psm1 exports Test-IsOneDrivePath"
+Assert-True ($null -ne (Get-Command Get-BlockedModuleNames -ErrorAction SilentlyContinue)) "Common.psm1 exports Get-BlockedModuleNames"
+Assert-True ($null -ne (Get-Command Start-OllamaHost -ErrorAction SilentlyContinue)) "Common.psm1 exports Start-OllamaHost"
+Assert-True ($null -ne (Get-Command Get-DesktopPath -ErrorAction SilentlyContinue)) "Common.psm1 exports Get-DesktopPath"
+Assert-True ($null -ne (Get-Command Stop-ComfyUiProcess -ErrorAction SilentlyContinue)) "Common.psm1 exports Stop-ComfyUiProcess"
+Assert-True ((Get-Ipv4Cidr -IpAddress "172.28.145.1" -PrefixLength 20) -eq "172.28.144.0/20") "Get-Ipv4Cidr computes 172.28.144.0/20 accurately"
+
+if (Test-Path -LiteralPath $probePath) {
+    $t5LowRam = Get-RecommendedTier -HasNvidia $true -VramMiB 24576 -RamGiB 16 -ComputeCap 8.9 -CudaVersion 13.0
+    Assert-True ($t5LowRam.tier -eq "T5" -and $t5LowRam.ollama_chat_model -eq "gemma4:12b" -and $t5LowRam.blocked_modules.ContainsKey("heavy-llm") -and ($t5LowRam.recommended_comfyui_pipelines -notcontains "qwen-edit") -and ($t5LowRam.recommended_comfyui_pipelines -notcontains "wan-video")) "T5 24GB GPU + 16GB RAM gates heavy-llm, qwen-edit, wan-video and uses gemma4:12b"
+    $t2Igpu15 = Get-RecommendedTier -HasNvidia $true -VramMiB 8188 -RamGiB 15 -ComputeCap 8.9 -CudaVersion 13.0
+    Assert-True (-not $t2Igpu15.blocked_modules.ContainsKey("rag")) "15 GiB RAM (16 GB iGPU laptop) is not falsely downgraded"
+    $t3Igpu31 = Get-RecommendedTier -HasNvidia $true -VramMiB 12282 -RamGiB 31 -ComputeCap 8.9 -CudaVersion 13.0
+    Assert-True (-not $t3Igpu31.blocked_modules.ContainsKey("heavy-llm")) "31 GiB RAM (32 GB iGPU desktop) keeps heavy-llm eligible"
+}
+
+if (Test-Path -LiteralPath $setupPath) {
+    $day2Dir = Join-Path $env:TEMP ("ai_day2_port_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path (Join-Path $day2Dir "skills\local-ai-workstation\references") -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repoRoot "skills\local-ai-workstation\references\model-catalog.json") -Destination (Join-Path $day2Dir "skills\local-ai-workstation\references\model-catalog.json") -Force
+    try {
+        @{ webui_port = 3000; tier = "T3"; modules = @("core", "search") } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $day2Dir "stack.config.json") -Encoding UTF8
+        $day2Probe = Join-Path $day2Dir "probe.json"
+        @{
+            cpu = @{ wmi_available = $true }
+            gpu = @{ nvidia = @{ present = $true; vram_total_mib = 12282; compute_cap = 8.9 }; non_nvidia_gpu_detected = $false; high_vram_in_use = $false }
+            ram = @{ total_gib = 32 }
+            tools = @{ wsl = @{ wsl_enabled = $true } }
+            occupied_ports = @{ "3000" = "com.docker.backend" }
+            network = @{ interface = "Ethernet"; network_category = "Private" }
+            recommendation = @{ tier = "T3"; recommended_modules = @("core", "search"); blocked_modules = @{} }
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $day2Probe -Encoding UTF8
+        $day2Plan = (& $setupPath -Phase plan -RootDir $day2Dir -ProbeJson $day2Probe -Json) -join "`n" | ConvertFrom-Json
+        Assert-True ($day2Plan.suggested_port -eq 3000 -and $day2Plan.next_command -notlike "*-WebUiPort 3001*") "Setup-AI-Workstation -Phase plan preserves existing port 3000 on Day-2 runs"
+    } finally {
+        Remove-Item -LiteralPath $day2Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if (Test-Path -LiteralPath $installAssetsPath) {
+    $catObj = Get-Content -LiteralPath (Join-Path $repoRoot "skills\local-ai-workstation\references\model-catalog.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    $uniqueExpected = @(@($catObj.comfyui_pipelines.'z-image-gguf'.assets) + @($catObj.comfyui_pipelines.chroma.assets) | ForEach-Object { $_.rel_path } | Select-Object -Unique).Count
+    $rawExpected = @($catObj.comfyui_pipelines.'z-image-gguf'.assets).Count + @($catObj.comfyui_pipelines.chroma.assets).Count
+    $dedupPlan = & $installAssetsPath -RootDir $repoRoot -CatalogPath (Join-Path $repoRoot "skills\local-ai-workstation\references\model-catalog.json") -Tier "T2" -Modules "core,media" -ComfyPipelines "z-image-gguf,chroma" -DryRun -Json | ConvertFrom-Json
+    Assert-True ($dedupPlan.download_count -le $uniqueExpected -and $uniqueExpected -lt $rawExpected) "Install-ModuleAssets deduplicates shared ComfyUI weights across pipelines ($($dedupPlan.download_count) <= $uniqueExpected < $rawExpected)"
+}
+
+if (Test-Path -LiteralPath $initPath) {
+    $decWsl = Join-Path $env:TEMP ("ai_dec_wsl_" + [guid]::NewGuid().ToString("N") + ".conf")
+    try {
+        Set-Content -LiteralPath $decWsl -Value "[wsl2]`nmemory=8.5GB`nswap=4GB`n" -Encoding UTF8
+        $tmpDecRoot = Join-Path $env:TEMP ("ai_dec_root_" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $tmpDecRoot -Force | Out-Null
+        & $initPath -RootDir $tmpDecRoot -Modules "core,search" -Tier "T3" -WslMemoryGb 8 -WslConfigPath $decWsl -SkipState | Out-Null
+        $decRaw = Get-Content -LiteralPath $decWsl -Raw
+        Assert-True (($decRaw -match 'memory=8\.5GB') -and (([regex]::Matches($decRaw, '(?m)^memory=')).Count -eq 1)) "Init-StackConfig preserves decimal memory=8.5GB without duplicating line"
+    } finally {
+        Remove-Item -LiteralPath $decWsl -Force -ErrorAction SilentlyContinue
+        if ($tmpDecRoot) { Remove-Item -LiteralPath $tmpDecRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+$fwRaw = Get-Content -LiteralPath $fwPath -Raw -Encoding UTF8
+Assert-True (($fwRaw -match "172\.16\.0\.0/12") -and ($fwRaw -match "InterfaceAlias") -and ($fwRaw -match "RemoteAccess")) "harden_firewall.ps1 preserves full WSL2 NAT pool while pinning Allow rules to vEthernet*"
 
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red

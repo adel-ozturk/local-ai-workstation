@@ -45,18 +45,22 @@ if (Test-Path -LiteralPath $stopScript) {
     }
 }
 
-# 2. Remove Desktop shortcuts
-$desktop = [Environment]::GetFolderPath("Desktop")
-foreach ($scName in @("Start AI Stack.lnk", "Stop AI Stack.lnk")) {
-    $scPath = Join-Path $desktop $scName
-    if (Test-Path -LiteralPath $scPath) {
-        if ($DryRun) {
-            Write-Host "[DRY-RUN] Would remove Desktop shortcut: $scPath" -ForegroundColor DarkCyan
-        } else {
-            Remove-Item -LiteralPath $scPath -Force
-            Write-Host "[OK] Removed Desktop shortcut: $scName" -ForegroundColor Green
+# 2. Remove Desktop shortcuts (skip cleanly if Desktop folder path is empty/unavailable)
+$desktop = Get-DesktopPath
+if (-not [string]::IsNullOrWhiteSpace($desktop)) {
+    foreach ($scName in @("Start AI Stack.lnk", "Stop AI Stack.lnk")) {
+        $scPath = Join-Path $desktop $scName
+        if (Test-Path -LiteralPath $scPath) {
+            if ($DryRun) {
+                Write-Host "[DRY-RUN] Would remove Desktop shortcut: $scPath" -ForegroundColor DarkCyan
+            } else {
+                Remove-Item -LiteralPath $scPath -Force
+                Write-Host "[OK] Removed Desktop shortcut: $scName" -ForegroundColor Green
+            }
         }
     }
+} else {
+    Write-Host "[INFO] Desktop folder path is empty; skipping Desktop shortcut removal." -ForegroundColor DarkGray
 }
 
 # 3. Optional firewall rule removal (requires Administrator)

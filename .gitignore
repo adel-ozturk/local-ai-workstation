@@ -10,6 +10,10 @@ llama-server/presets.ini
 !llama-server/presets.ini.example
 stack.config.json
 install-state.json
+probe.json
+.last_sync_hash
+.last_fw_sig
+.last_llama_key_hash
 docker/tts-router/models/voices.json
 
 # Certificates, Private Keys & Databases

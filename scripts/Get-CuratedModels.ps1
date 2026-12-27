@@ -95,10 +95,11 @@ $tierCfg = $catalog.ollama.tiers.$Tier
 # +0.5 GB tolerance avoids filtering out 12 GB / 8 GB models when drivers report 12282 MiB (11.99 GB) or 8188 MiB (7.99 GB).
 $vramBound = $VramGb + 0.5
 
+$ramBound = $RamGb + 2 # +2 GB tolerance avoids downgrading 16/32 GB PCs with iGPU-reserved RAM
 $eligibleModels = New-Object System.Collections.Generic.List[object]
 foreach ($m in $catalog.ollama.models) {
     if ([double]$m.min_vram_gb -gt $vramBound) { continue }
-    if ([int]$m.min_ram_gb -gt $RamGb) { continue }
+    if ([int]$m.min_ram_gb -gt $ramBound) { continue }
     $caps = @($m.capabilities)
     if ($RequireTools -and ($caps -notcontains "tools")) { continue }
     if ($RequireVision -and ($caps -notcontains "vision")) { continue }
@@ -146,7 +147,7 @@ $eligiblePipelines = New-Object System.Collections.Generic.List[object]
 foreach ($prop in $catalog.comfyui_pipelines.PSObject.Properties) {
     $pc = $prop.Value
     if ($isTuringOrOlder -and $prop.Name -eq "z-image") { continue }
-    if ([double]$pc.min_vram_gb -le $vramBound -and [int]$pc.min_ram_gb -le $RamGb) {
+    if ([double]$pc.min_vram_gb -le $vramBound -and [int]$pc.min_ram_gb -le $ramBound) {
         $pipeSize = 0.0
         foreach ($a in $pc.assets) { $pipeSize += [double]$a.size_gb }
         $eligiblePipelines.Add([ordered]@{
@@ -166,7 +167,7 @@ $voiceLangs = @(
 $heavyEligible = (
     $catalog.heavy_llm -and
     $vramBound -ge [double]$catalog.heavy_llm.min_vram_gb -and
-    $RamGb -ge [int]$catalog.heavy_llm.min_ram_gb
+    $ramBound -ge [int]$catalog.heavy_llm.min_ram_gb
 )
 
 $result = [ordered]@{

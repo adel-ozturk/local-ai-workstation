@@ -133,6 +133,8 @@ def test_worker_queue_hook_evicts_only_on_non_none_item(guard_mod, monkeypatch: 
     class FakeQueue:
         def __init__(self, items):
             self._items = list(items)
+            self.running = []
+            self.pending = []
 
         def get(self, timeout=None):
             return self._items.pop(0)
@@ -140,8 +142,8 @@ def test_worker_queue_hook_evicts_only_on_non_none_item(guard_mod, monkeypatch: 
         def task_done(self, *args, **kwargs):
             return None
 
-        def get_current_queue(self):
-            return ([], [])
+        def get_current_queue_volatile(self):
+            return (self.running, self.pending)
 
     class FakeRoutes:
         def get(self, path):
@@ -159,6 +161,43 @@ def test_worker_queue_hook_evicts_only_on_non_none_item(guard_mod, monkeypatch: 
 
     assert fake_server.prompt_queue.get(timeout=0) == ("item-1", "job-id")
     assert evictions == ["ollama", "llama"]
+
+
+def test_task_done_hook_cleans_vram_only_when_queue_empty(guard_mod, monkeypatch: pytest.MonkeyPatch):
+    cleanups: list[str] = []
+    monkeypatch.setattr(guard_mod, "free_comfy_vram", lambda reason="node", **kw: cleanups.append(reason))
+
+    class FakeQueue:
+        def __init__(self):
+            self.running = []
+            self.pending = []
+
+        def get(self, timeout=None):
+            return None
+
+        def task_done(self, *args, **kwargs):
+            return "done"
+
+        def get_current_queue_volatile(self):
+            return (self.running, self.pending)
+
+    class FakeRoutes:
+        def get(self, path):
+            return lambda fn: fn
+
+    pq = FakeQueue()
+    guard_mod.PromptServer.instance = types.SimpleNamespace(prompt_queue=pq, routes=FakeRoutes())
+    guard_mod._install_server_hooks()
+
+    # Queue still has a pending job -> skip cleanup
+    pq.pending = [("job-2",)]
+    assert pq.task_done() == "done"
+    assert cleanups == []
+
+    # Queue emptied -> trigger fail-safe cleanup
+    pq.pending = []
+    assert pq.task_done() == "done"
+    assert cleanups == ["queue_empty_failsafe"]
 
 
 def test_free_comfy_vram_debounces_only_failsafe(guard_mod):

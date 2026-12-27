@@ -309,4 +309,155 @@ function Update-SessionPath {
     $env:Path = $parts -join $sep
 }
 
-Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath
+function Get-Ipv4Cidr {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$IpAddress,
+
+        [Parameter(Mandatory = $true)]
+        [int]$PrefixLength
+    )
+    if ($PrefixLength -lt 0 -or $PrefixLength -gt 32) {
+        throw "PrefixLength must be between 0 and 32 (got $PrefixLength)."
+    }
+    $ipBytes = ([System.Net.IPAddress]::Parse($IpAddress)).GetAddressBytes()
+    if ($ipBytes.Length -ne 4) {
+        throw "Expected IPv4 address: $IpAddress"
+    }
+    $maxIp = [uint64]4294967295
+    $maskInt = if ($PrefixLength -eq 0) {
+        [uint32]0
+    } elseif ($PrefixLength -eq 32) {
+        [uint32]$maxIp
+    } else {
+        [uint32](($maxIp -shl (32 - $PrefixLength)) -band $maxIp)
+    }
+    $maskBytes = [System.BitConverter]::GetBytes($maskInt)
+    [Array]::Reverse($maskBytes)
+    $netBytes = for ($i = 0; $i -lt 4; $i++) { $ipBytes[$i] -band $maskBytes[$i] }
+    return "$(($netBytes -join '.'))/$PrefixLength"
+}
+
+function Test-IsOneDrivePath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TargetPath
+    )
+    $od = [string]$env:OneDrive
+    return ($TargetPath -match '(?i)(?:^|[\\/])OneDrive(?:\s*-\s*[^\\/]+)?(?:[\\/]|$)') -or (
+        -not [string]::IsNullOrWhiteSpace($od) -and $TargetPath.StartsWith($od, [System.StringComparison]::OrdinalIgnoreCase)
+    )
+}
+
+function Get-BlockedModuleNames {
+    param(
+        $BlockedObj
+    )
+    if ($null -eq $BlockedObj) { return @() }
+    if ($BlockedObj -is [System.Collections.IDictionary]) { return @($BlockedObj.Keys) }
+    if ($BlockedObj -is [System.Array]) { return @($BlockedObj) }
+    return @($BlockedObj.PSObject.Properties.Name)
+}
+
+function Start-OllamaHost {
+    param(
+        [hashtable]$ExtraEnv = @{},
+        [int]$TimeoutSeconds = 30,
+        [switch]$Restart
+    )
+    if ($Restart) {
+        Get-Process -Name "ollama", "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+    }
+    $ollamaKeys = @(
+        "OLLAMA_HOST", "OLLAMA_MODELS", "OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE",
+        "OLLAMA_GPU_OVERHEAD", "OLLAMA_CONTEXT_LENGTH", "OLLAMA_MAX_LOADED_MODELS",
+        "OLLAMA_NUM_PARALLEL", "OLLAMA_KEEP_ALIVE", "OLLAMA_NOHISTORY"
+    )
+    $launchEnv = @{}
+    foreach ($uk in $ollamaKeys) {
+        $uv = [Environment]::GetEnvironmentVariable($uk, "User")
+        if (-not [string]::IsNullOrWhiteSpace($uv)) {
+            $launchEnv[$uk] = $uv
+        }
+    }
+    if ($ExtraEnv) {
+        foreach ($ek in $ExtraEnv.Keys) {
+            $launchEnv[$ek] = [string]$ExtraEnv[$ek]
+        }
+    }
+    if (-not $launchEnv.ContainsKey("OLLAMA_HOST") -or [string]::IsNullOrWhiteSpace($launchEnv["OLLAMA_HOST"])) {
+        $launchEnv["OLLAMA_HOST"] = "0.0.0.0:11434"
+    }
+    $ollamaApp = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama app.exe"
+    } else {
+        ""
+    }
+    Invoke-WithScopedEnv -SetEnv $launchEnv -RemoveEnv @("WEBUI_SECRET_KEY", "JUPYTER_TOKEN", "LLAMA_SERVER_API_KEY", "LLAMA_API_KEY") -ScriptBlock {
+        if ($ollamaApp -and (Test-Path -LiteralPath $ollamaApp)) {
+            Start-Process -FilePath $ollamaApp -WindowStyle Minimized
+        } elseif (Get-Command ollama -ErrorAction SilentlyContinue) {
+            Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden
+        }
+    }
+    for ($i = 0; $i -lt $TimeoutSeconds; $i++) {
+        Start-Sleep -Seconds 1
+        try {
+            $r = Invoke-WebRequest -Uri "http://127.0.0.1:11434/api/version" -TimeoutSec 2 -UseBasicParsing -ErrorAction Stop
+            if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 400) {
+                return $true
+            }
+        } catch {}
+    }
+    return $false
+}
+
+function Get-DesktopPath {
+    $desktop = [Environment]::GetFolderPath("Desktop")
+    if ([string]::IsNullOrWhiteSpace($desktop) -and -not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $fallback = Join-Path $env:USERPROFILE "Desktop"
+        $exists = try { Test-Path -LiteralPath $fallback -ErrorAction Stop } catch { $false }
+        if ($exists) { $desktop = $fallback }
+    }
+    return $desktop
+}
+
+function Stop-ComfyUiProcess {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ComfyDir
+    )
+    $pids = New-Object System.Collections.Generic.HashSet[int]
+    $pidFile = Join-Path $ComfyDir "comfyui.pid"
+    if (Test-Path -LiteralPath $pidFile) {
+        $rawPid = "$(Get-Content -LiteralPath $pidFile -Raw -ErrorAction SilentlyContinue)".Trim()
+        $parsedPid = 0
+        if ([int]::TryParse($rawPid, [ref]$parsedPid) -and $parsedPid -gt 0) {
+            $proc = Get-Process -Id $parsedPid -ErrorAction SilentlyContinue
+            if ($proc -and $proc.ProcessName -like 'python*') {
+                [void]$pids.Add($parsedPid)
+            }
+        }
+        Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+    }
+    Get-NetTCPConnection -LocalPort 8188 -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.OwningProcess -gt 0) {
+            $proc = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+            if ($proc -and $proc.ProcessName -like 'python*') {
+                [void]$pids.Add([int]$_.OwningProcess)
+            }
+        }
+    }
+    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.CommandLine -match 'main\.py.*--port\s+8188'
+    } | ForEach-Object {
+        [void]$pids.Add([int]$_.ProcessId)
+    }
+    foreach ($targetPid in $pids) {
+        Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+    }
+    return @($pids)
+}
+
+Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess

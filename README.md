@@ -99,6 +99,7 @@ Full VRAM breakdowns, trade-offs, and voice timings are in [docs/vram-notes.md](
 ```text
 local-ai-workstation/
 ├── README.md
+├── llms.txt                    # Machine-readable repo index for AI search and web assistants
 ├── AGENTS.md                   # Public agent routing pointer -> skills/local-ai-workstation/SKILL.md
 ├── CLAUDE.md                   # Claude Code routing pointer -> skills/local-ai-workstation/SKILL.md
 ├── CHANGELOG.md
