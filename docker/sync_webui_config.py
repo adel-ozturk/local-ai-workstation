@@ -696,6 +696,8 @@ async def sync(reset_managed: bool = False, state_path: Path | None = None) -> N
                     reset_managed=reset_managed,
                 )
             )
+
+    if heavy_llm_enabled or media_enabled:
         sqlite_results.append(_sync_vram_arbitrator_filter())
     else:
         _deactivate_vram_arbitrator_filter()

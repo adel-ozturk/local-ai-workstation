@@ -1,7 +1,7 @@
 """
-title: Automatic VRAM Arbitrator (Ollama <-> llama-server)
-description: Evicts conflicting LLM backends from the GPU before switching between Ollama and llama-server.
-version: 1.2.0
+title: Automatic VRAM Arbitrator (Ollama <-> llama-server <-> ComfyUI)
+description: Waits or rejects chat requests while ComfyUI is rendering, and evicts conflicting LLM backends before switching between Ollama and llama-server.
+version: 1.3.0
 """
 
 import asyncio
@@ -17,6 +17,10 @@ from pydantic import BaseModel, Field
 logger = logging.getLogger("vram_arbitrator")
 
 
+class GpuBusyError(RuntimeError):
+    """Raised when ComfyUI is actively rendering and busy_policy blocks the chat request."""
+
+
 class Filter:
     class Valves(BaseModel):
         priority: int = Field(default=0, description="Filter priority (0 runs first)")
@@ -27,6 +31,18 @@ class Filter:
         llama_server_url: str = Field(
             default="http://host.docker.internal:8085",
             description="llama-server router URL",
+        )
+        comfyui_url: str = Field(
+            default="http://host.docker.internal:8188",
+            description="ComfyUI base URL for /vram_guard/status",
+        )
+        busy_policy: str = Field(
+            default="wait",
+            description="Action while ComfyUI is rendering: wait, reject, or allow",
+        )
+        busy_wait_seconds: int = Field(
+            default=30,
+            description="Maximum seconds to wait for ComfyUI to finish when busy_policy is wait",
         )
         llama_server_api_key: str = Field(
             default="",
@@ -69,7 +85,33 @@ class Filter:
             logger.debug("Request failed for %s: %s", url, exc)
             return 0, {}
 
+    def _check_comfyui_busy_sync(self) -> None:
+        policy = (self.valves.busy_policy or "wait").strip().lower()
+        if policy == "allow":
+            return
+        comfy_url = (self.valves.comfyui_url or "").rstrip("/")
+        if not comfy_url:
+            return
+        status_url = f"{comfy_url}/vram_guard/status"
+        code, data = self._http_json(status_url, timeout=1.5)
+        if code != 200 or not isinstance(data, dict) or not data.get("comfy_busy"):
+            return
+
+        busy_msg = "The GPU is rendering an image or video. Try again in a moment."
+        if policy == "reject":
+            raise GpuBusyError(busy_msg)
+
+        deadline = time.monotonic() + max(0, int(self.valves.busy_wait_seconds))
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            code, data = self._http_json(status_url, timeout=1.5)
+            if code != 200 or not isinstance(data, dict) or not data.get("comfy_busy"):
+                return
+        raise GpuBusyError(busy_msg)
+
     def _arbitrate_sync(self, model_id: str, base_model_id: str = "", owned_by: str = "") -> None:
+        self._check_comfyui_busy_sync()
+
         if not model_id and not base_model_id:
             return
         llama_url = self.valves.llama_server_url.rstrip("/")
@@ -207,6 +249,8 @@ class Filter:
             base_model_id = str((model_info or {}).get("base_model_id") or "").strip() if isinstance(model_info, dict) else ""
             owned_by = str((__model__ or {}).get("owned_by") or "").strip().lower() if isinstance(__model__, dict) else ""
             await asyncio.to_thread(self._arbitrate_sync, model_id, base_model_id, owned_by)
+        except GpuBusyError:
+            raise
         except Exception as exc:
             logger.warning("VRAM arbitration failed (non-fatal): %s", exc)
         return body

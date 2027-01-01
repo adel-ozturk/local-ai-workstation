@@ -190,13 +190,15 @@ if ($modules -contains "heavy-llm") {
         }
     }
 
-    @'
+    if (($modules -contains "heavy-llm") -or ($modules -contains "media")) {
+        @'
 import sqlite3
 c = sqlite3.connect('/app/backend/data/webui.db')
 f = c.execute("SELECT is_active FROM function WHERE id='vram_arbitrator'").fetchone()
 assert f and f[0] == 1
 '@ | docker exec -i open-webui python3 - *> $null
-    if ($LASTEXITCODE -eq 0) { Pass "Open WebUI active vram_arbitrator filter verified" } else { StrictCheck "vram_arbitrator filter not yet synced (create admin account then run sync_webui_config.py)" }
+        if ($LASTEXITCODE -eq 0) { Pass "Open WebUI active vram_arbitrator filter verified" } else { StrictCheck "vram_arbitrator filter not yet synced (create admin account then run sync_webui_config.py)" }
+    }
 }
 
 if ($modules -contains "media") {

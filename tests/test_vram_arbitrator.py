@@ -147,20 +147,20 @@ def test_unreachable_backend_is_non_fatal(arbitrator, monkeypatch: pytest.Monkey
 
 def test_empty_api_key_skips_llama_arbitration(arbitrator, monkeypatch: pytest.MonkeyPatch):
     arbitrator.valves.llama_server_api_key = ""
-    called = False
+    calls: list[str] = []
 
-    def fail_if_called(*args, **kwargs):
-        nonlocal called
-        called = True
+    def fake_http(url, *args, **kwargs):
+        calls.append(url)
         return 0, {}
 
-    monkeypatch.setattr(arbitrator, "_http_json", fail_if_called)
+    monkeypatch.setattr(arbitrator, "_http_json", fake_http)
     arbitrator._arbitrate_sync("qwen4-35b-a3b")
-    assert called is False
+    # ComfyUI status is checked first; llama-server is NOT queried when key is empty.
+    assert calls == ["http://host.docker.internal:8188/vram_guard/status"]
 
 
 def test_llama_server_401_logs_warning(arbitrator, monkeypatch: pytest.MonkeyPatch, caplog):
-    monkeypatch.setattr(arbitrator, "_http_json", lambda *args, **kwargs: (401, {}))
+    monkeypatch.setattr(arbitrator, "_http_json", lambda url, *args, **kwargs: (0, {}) if "vram_guard" in url else (401, {}))
     with caplog.at_level("WARNING"):
         arbitrator._arbitrate_sync("qwen4-35b-a3b")
     assert any("HTTP 401" in rec.message for rec in caplog.records)
@@ -171,14 +171,59 @@ def test_skips_ollama_eviction_when_llama_server_unreachable(arbitrator, monkeyp
 
     def fake_http(url, payload=None, timeout=1.5, bearer=""):
         calls.append(url)
-        if url.endswith("/models"):
-            return 0, None
+        if "vram_guard" in url or url.endswith("/models"):
+            return 0, {}
         return 200, {"models": [{"name": "gemma4:12b"}]}
 
     monkeypatch.setattr(arbitrator, "_http_json", fake_http)
     arbitrator.valves.llama_server_api_key = "test-key"
     arbitrator._arbitrate_sync("qwen4-35b-a3b", owned_by="openai")
-    assert calls == ["http://host.docker.internal:8085/models"]
+    assert calls == [
+        "http://host.docker.internal:8188/vram_guard/status",
+        "http://host.docker.internal:8085/models",
+    ]
+
+
+def test_wp8_comfyui_busy_wait_reject_allow_and_media_only(arbitrator, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+
+    # 1. Busy then free (wait policy succeeds)
+    checks = 0
+
+    def busy_then_free(url, *args, **kwargs):
+        nonlocal checks
+        if "vram_guard" in url:
+            checks += 1
+            return 200, {"comfy_busy": checks < 3}
+        return 0, {}
+
+    monkeypatch.setattr(arbitrator, "_http_json", busy_then_free)
+    arbitrator.valves.busy_policy = "wait"
+    arbitrator.valves.busy_wait_seconds = 5
+    res = asyncio.run(arbitrator.inlet({"model": "gemma4:12b"}))
+    assert res == {"model": "gemma4:12b"}
+    assert checks == 3
+
+    # 2. Busy past limit raises out of inlet (even without llama-server key -> media-only install)
+    arbitrator.valves.llama_server_api_key = ""
+    arbitrator.valves.busy_wait_seconds = 0
+    monkeypatch.setattr(arbitrator, "_http_json", lambda url, *a, **kw: (200, {"comfy_busy": True}))
+    with pytest.raises(RuntimeError, match="rendering an image or video"):
+        asyncio.run(arbitrator.inlet({"model": "gemma4:12b"}))
+
+    # 3. Reject policy raises immediately
+    arbitrator.valves.busy_policy = "reject"
+    with pytest.raises(RuntimeError, match="rendering an image or video"):
+        asyncio.run(arbitrator.inlet({"model": "gemma4:12b"}))
+
+    # 4. Allow policy does not block
+    arbitrator.valves.busy_policy = "allow"
+    assert asyncio.run(arbitrator.inlet({"model": "gemma4:12b"})) == {"model": "gemma4:12b"}
+
+    # 5. Endpoint down continues non-fatally
+    arbitrator.valves.busy_policy = "reject"
+    monkeypatch.setattr(arbitrator, "_http_json", lambda url, *a, **kw: (0, {}))
+    assert asyncio.run(arbitrator.inlet({"model": "gemma4:12b"})) == {"model": "gemma4:12b"}
 
 
 def test_llama_unload_timeout_logs_warning(arbitrator, monkeypatch: pytest.MonkeyPatch, caplog):

@@ -214,7 +214,7 @@ def test_sync_vram_arbitrator_filter_loads_file_and_upserts(sync_env):
     fid, ftype, content, meta_raw, is_active, is_global, updated_at = rows[0]
     meta = json.loads(meta_raw)
     assert (fid, ftype, is_active, is_global, updated_at) == ("vram_arbitrator", "filter", 1, 1, 12345)
-    assert meta["manifest"]["version"] == "1.2.0"
+    assert meta["manifest"]["version"] == "1.3.0"
     assert "class Filter" in content
     assert "local-llama-key" not in content
 
@@ -391,7 +391,8 @@ def test_sync_8gb_media_subset_loads_gguf_and_chroma_only(sync_env, monkeypatch:
     monkeypatch.setenv("AI_STACK_MODULES", "core,media")
     monkeypatch.setenv("COMFYUI_PIPELINES", "z-image-gguf,chroma")
     mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_gguf_api.json").parent
-    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: None)
+    orig_filter = mod._sync_vram_arbitrator_filter
+    monkeypatch.setattr(mod, "_sync_vram_arbitrator_filter", lambda: orig_filter(db_path=str(db_path)))
 
     asyncio.run(mod.sync())
 
@@ -401,6 +402,11 @@ def test_sync_8gb_media_subset_loads_gguf_and_chroma_only(sync_env, monkeypatch:
     assert [c["id"] for c in store["images.connections"]] == ["comfyui-zimage-gguf", "comfyui-chroma"]
     assert store["image_generation.default_model"] == "comfyui-zimage-gguf:z-image-turbo-Q4_K_M.gguf"
     assert store["videos.connections"] == []
+    # WP8: media-only install still installs active vram_arbitrator filter
+    conn = sqlite3.connect(str(db_path))
+    row = conn.execute("SELECT is_active, is_global FROM function WHERE id='vram_arbitrator'").fetchone()
+    conn.close()
+    assert row == (1, 1)
 
 
 def test_sync_does_not_cripple_non_voice_chat_model_id(sync_env, monkeypatch: pytest.MonkeyPatch):
