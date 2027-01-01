@@ -1009,10 +1009,15 @@ function Find-LocalPythonExe {
         if (Test-Path -LiteralPath $venvPy) { return $venvPy }
     }
     foreach ($name in @("python", "python3")) {
-        $cmd = Get-Command $name -ErrorAction SilentlyContinue
-        if ($cmd -and $cmd.Source -and $cmd.Source -notlike "*\WindowsApps\*") {
-            return $cmd.Source
+        foreach ($cmd in @(Get-Command $name -All -ErrorAction SilentlyContinue)) {
+            if ($cmd.Source -and ($cmd.Source -notlike "*\WindowsApps\*") -and (Test-Path -LiteralPath $cmd.Source)) {
+                return $cmd.Source
+            }
         }
+    }
+    if (Get-Command uv -ErrorAction SilentlyContinue) {
+        $uvPy = ((& uv python find 2>$null) -join "").Trim()
+        if ($uvPy -and (Test-Path -LiteralPath $uvPy)) { return $uvPy }
     }
     return ""
 }
