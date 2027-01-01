@@ -114,7 +114,13 @@ function Resolve-ModelfilePath([string]$RelPath) {
     return ""
 }
 
-$manifestFile = Join-Path $RootDir "asset-manifest.json"
+$manifestFile = Join-Path $RootDir "state\asset-manifest.json"
+$legacyManifestFile = Join-Path $RootDir "asset-manifest.json"
+if ((-not (Test-Path -LiteralPath $manifestFile)) -and (Test-Path -LiteralPath $legacyManifestFile)) {
+    $manifestDir = Split-Path -Parent $manifestFile
+    if (-not (Test-Path -LiteralPath $manifestDir)) { New-Item -ItemType Directory -Path $manifestDir -Force | Out-Null }
+    Copy-Item -LiteralPath $legacyManifestFile -Destination $manifestFile -Force
+}
 
 function Get-AssetManifest {
     param([string]$ManifestPath)
@@ -524,20 +530,36 @@ if (-not $DryRun) {
                 throw "Ollama did not start on 127.0.0.1:11434 within 30s."
             }
         }
+        $recordedTags = New-Object System.Collections.Generic.List[string]
+        $ollamaStateFile = Join-Path $RootDir "state\installed-ollama-models.json"
+        if (Test-Path -LiteralPath $ollamaStateFile) {
+            try {
+                $prevOm = Get-Content -LiteralPath $ollamaStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                foreach ($t in @($prevOm.tags)) { if ($t) { $recordedTags.Add([string]$t) } }
+            } catch {}
+        }
         foreach ($tag in $plannedOllamaToPull) {
             Write-Host "[PULL] ollama pull $tag" -ForegroundColor Yellow
             & ollama pull $tag
             if ($LASTEXITCODE -ne 0) { throw "ollama pull failed for $tag" }
+            if ($recordedTags -notcontains $tag) { $recordedTags.Add([string]$tag) }
+        }
+        if ($recordedTags.Count -gt 0) {
+            $omObj = [ordered]@{ schema_version = 1; updated_at = (Get-Date -Format "o"); tags = $recordedTags.ToArray() }
+            Write-Utf8NoBomLf -Path $ollamaStateFile -Content (($omObj | ConvertTo-Json -Depth 4) + "`n")
         }
     }
 
     # Custom Modelfiles
+    $ollamaStateFile = Join-Path $RootDir "state\installed-ollama-models.json"
+    $customCreated = New-Object System.Collections.Generic.List[string]
     if ($Modules -contains "voice" -and $tierCfg.voice_modelfile) {
         $mfPath = Resolve-ModelfilePath ([string]$tierCfg.voice_modelfile)
         $voiceAlias = if ($Tier -eq "T1") { "gemma4-voice:e2b" } else { "gemma4-voice:e4b" }
         if ($mfPath) {
             & ollama create $voiceAlias -f $mfPath
             if ($LASTEXITCODE -ne 0) { throw "ollama create $voiceAlias failed" }
+            $customCreated.Add($voiceAlias)
         }
     }
     if ($tierCfg.long_context_modelfile -and ($ollamaPulls -contains "qwen3.5:9b")) {
@@ -545,7 +567,20 @@ if (-not $DryRun) {
         if ($lcPath) {
             & ollama create qwen3.5:9b-64k -f $lcPath
             if ($LASTEXITCODE -ne 0) { throw "ollama create qwen3.5:9b-64k failed" }
+            $customCreated.Add("qwen3.5:9b-64k")
         }
+    }
+    if ($customCreated.Count -gt 0) {
+        $allTags = New-Object System.Collections.Generic.List[string]
+        if (Test-Path -LiteralPath $ollamaStateFile) {
+            try {
+                $prevOm = Get-Content -LiteralPath $ollamaStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                foreach ($t in @($prevOm.tags)) { if ($t -and ($allTags -notcontains [string]$t)) { $allTags.Add([string]$t) } }
+            } catch {}
+        }
+        foreach ($ct in $customCreated) { if ($allTags -notcontains $ct) { $allTags.Add($ct) } }
+        $omObj = [ordered]@{ schema_version = 1; updated_at = (Get-Date -Format "o"); tags = $allTags.ToArray() }
+        Write-Utf8NoBomLf -Path $ollamaStateFile -Content (($omObj | ConvertTo-Json -Depth 4) + "`n")
     }
 
     # Download all deduplicated missing files with size & SHA-256 verification

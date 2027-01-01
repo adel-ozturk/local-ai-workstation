@@ -22,6 +22,8 @@ param(
 
     [string]$WslConfigPath = "",
 
+    [string]$CatalogPath = "",
+
     [switch]$DryRun
 )
 
@@ -35,15 +37,7 @@ $paths = Resolve-AiStackPaths -RootDir $RootDir
 $stopScript = Join-Path $RootDir "scripts\Stop-AI-Stack.ps1"
 $skipped = New-Object System.Collections.Generic.List[string]
 
-$expectedReenablePatterns = @(
-    '*ollama*.exe',
-    '*com.docker.backend.exe',
-    '*llama-server.exe',
-    '*\ComfyUI\.venv\*python*.exe',
-    '*\ComfyUI-app\.venv\*python*.exe',
-    '*\comfyui\.venv\*python*.exe',
-    '*\uv\python\*python*.exe'
-)
+$expectedReenablePatterns = @(Get-FirewallExePatterns -InstallRoot $RootDir)
 
 Write-Host "=== Local AI Workstation Uninstall (RootDir=$RootDir, DryRun=$DryRun) ===" -ForegroundColor Cyan
 
@@ -124,7 +118,9 @@ if ($RemoveFirewallRules) {
         $skipped.Add($msg)
     } else {
         Get-NetFirewallRule -DisplayName 'AI-Stack:*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-        Write-Host "[OK] Removed AI-Stack:* Windows Firewall rules" -ForegroundColor Green
+        # Legacy KI-Setup:* cleanup for early installs
+        Get-NetFirewallRule -DisplayName 'KI-Setup:*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+        Write-Host "[OK] Removed AI-Stack:* (and legacy KI-Setup:*) Windows Firewall rules" -ForegroundColor Green
 
         $disabledRecordPath = Join-Path $RootDir "state\disabled-firewall-rules.json"
         if (Test-Path -LiteralPath $disabledRecordPath) {
@@ -188,29 +184,139 @@ if ($RestoreWslConfig) {
     }
 }
 
-# 6. Optional model weights & caches purge (preserves Open WebUI user data / webui.db)
+# 6. Optional model weights & caches purge (catalog-only; preserves user output/input/user/LoRAs, ollama\models, and docker\data)
 if ($PurgeModels) {
-    $modelTargets = @(
-        (Join-Path $RootDir "ComfyUI-app"),
-        (Join-Path $RootDir "models"),
-        (Join-Path $RootDir "ollama\models"),
-        (Join-Path $paths.DockerDir "speaches-cache"),
-        (Join-Path $paths.DockerDir "docling-cache"),
-        (Join-Path $paths.DockerDir "tts-router\models")
-    )
-    if (Test-Path -LiteralPath (Join-Path $RootDir "ComfyUI\main.py")) {
-        $modelTargets += (Join-Path $RootDir "ComfyUI")
+    $resolvedCatalog = if (-not [string]::IsNullOrWhiteSpace($CatalogPath)) {
+        $CatalogPath
+    } else {
+        Join-Path $RootDir "skills\local-ai-workstation\references\model-catalog.json"
     }
-    foreach ($t in $modelTargets) {
-        if (Test-Path -LiteralPath $t) {
-            if ($DryRun) {
-                Write-Host "[DRY-RUN] Would delete model/runtime directory: $t" -ForegroundColor DarkCyan
-            } else {
-                Remove-Item -LiteralPath $t -Recurse -Force
-                Write-Host "[OK] Deleted: $t" -ForegroundColor Yellow
+    $catalogData = $null
+    if (Test-Path -LiteralPath $resolvedCatalog) {
+        try {
+            $catalogData = Get-Content -LiteralPath $resolvedCatalog -Raw -Encoding UTF8 | ConvertFrom-Json
+        } catch {
+            $skipped.Add("Could not parse catalog '$resolvedCatalog': $($_.Exception.Message)")
+        }
+    } else {
+        Write-Host "[WARN] model-catalog.json not found at '$resolvedCatalog'; skipping catalog-listed weight removal." -ForegroundColor Yellow
+    }
+
+    $keptItems = New-Object System.Collections.Generic.List[string]
+    $filesToDelete = New-Object System.Collections.Generic.List[string]
+    $dirsToDelete = New-Object System.Collections.Generic.List[string]
+
+    # Collect catalog-listed files ONLY (ComfyUI weights, Qwen4 GGUFs, Piper voices).
+    $comfyAppDirs = @()
+    if (Test-Path -LiteralPath (Join-Path $RootDir "ComfyUI-app")) { $comfyAppDirs += (Join-Path $RootDir "ComfyUI-app") }
+    if (Test-Path -LiteralPath (Join-Path $RootDir "ComfyUI\main.py")) { $comfyAppDirs += (Join-Path $RootDir "ComfyUI") }
+
+    if ($null -ne $catalogData) {
+        if ($catalogData.PSObject.Properties["comfyui_pipelines"] -and $catalogData.comfyui_pipelines) {
+            foreach ($pProp in $catalogData.comfyui_pipelines.PSObject.Properties) {
+                foreach ($asset in @($pProp.Value.assets)) {
+                    if ($asset.rel_path) {
+                        foreach ($cd in $comfyAppDirs) {
+                            $filesToDelete.Add((Join-Path (Join-Path $cd "models") ($asset.rel_path -replace '/', '\')))
+                        }
+                    }
+                }
+            }
+        }
+        if ($catalogData.PSObject.Properties["heavy_llm"] -and $catalogData.heavy_llm -and $catalogData.heavy_llm.PSObject.Properties["qwen4_35b_a3b"]) {
+            foreach ($hf in @($catalogData.heavy_llm.qwen4_35b_a3b)) {
+                if ($hf.rel_path) {
+                    $filesToDelete.Add((Join-Path $RootDir ($hf.rel_path -replace '/', '\')))
+                }
+            }
+        }
+        if ($catalogData.PSObject.Properties["piper_voices"] -and $catalogData.piper_voices) {
+            $piperRoot = Join-Path $paths.DockerDir "tts-router\models"
+            foreach ($pv in @($catalogData.piper_voices)) {
+                if ($pv.file) {
+                    $filesToDelete.Add((Join-Path $piperRoot $pv.file))
+                    $filesToDelete.Add((Join-Path $piperRoot "$($pv.file).json"))
+                }
             }
         }
     }
+
+    # Caches and ComfyUI venv / stack-managed program files ONLY (never output/, input/, user/, or unknown models/).
+    foreach ($cacheDir in @(
+        (Join-Path $paths.DockerDir "speaches-cache"),
+        (Join-Path $paths.DockerDir "docling-cache")
+    )) {
+        if (Test-Path -LiteralPath $cacheDir) { $dirsToDelete.Add($cacheDir) }
+    }
+    foreach ($cd in $comfyAppDirs) {
+        $venvDir = Join-Path $cd ".venv"
+        if (Test-Path -LiteralPath $venvDir) { $dirsToDelete.Add($venvDir) }
+        foreach ($nodeSub in @("custom_nodes\ollama_vram_guard", "custom_nodes\ComfyUI-GGUF", "custom_nodes\ComfyUI-MMAudio")) {
+            $np = Join-Path $cd $nodeSub
+            if (Test-Path -LiteralPath $np) { $dirsToDelete.Add($np) }
+        }
+        foreach ($progFile in @("main.py", "requirements.txt", "comfyui.log", "comfyui.err.log", "comfyui.pid", ".venv_installed", ".mmaudio_deps_installed", ".last_llama_key_hash")) {
+            $pf = Join-Path $cd $progFile
+            if (Test-Path -LiteralPath $pf) { $filesToDelete.Add($pf) }
+        }
+        foreach ($preserveSub in @("output", "input", "user")) {
+            $pp = Join-Path $cd $preserveSub
+            if (Test-Path -LiteralPath $pp) { $keptItems.Add($pp) }
+        }
+    }
+
+    $uniqueFiles = @($filesToDelete | Select-Object -Unique)
+    foreach ($fp in $uniqueFiles) {
+        if (Test-Path -LiteralPath $fp -PathType Leaf) {
+            if ($DryRun) { Write-Host "[DRY-RUN] Would delete catalog/stack file: $fp" -ForegroundColor DarkCyan }
+            else { Remove-Item -LiteralPath $fp -Force; Write-Host "[OK] Deleted: $fp" -ForegroundColor Yellow }
+        }
+    }
+    foreach ($dp in @($dirsToDelete | Select-Object -Unique)) {
+        if (Test-Path -LiteralPath $dp) {
+            if ($DryRun) { Write-Host "[DRY-RUN] Would delete stack cache/runtime directory: $dp" -ForegroundColor DarkCyan }
+            else { Remove-Item -LiteralPath $dp -Recurse -Force; Write-Host "[OK] Deleted: $dp" -ForegroundColor Yellow }
+        }
+    }
+
+    # Report any non-catalog files kept inside ComfyUI models/
+    foreach ($cd in $comfyAppDirs) {
+        $mRoot = Join-Path $cd "models"
+        if (Test-Path -LiteralPath $mRoot) {
+            Get-ChildItem -LiteralPath $mRoot -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($uniqueFiles -notcontains $_.FullName) {
+                    $keptItems.Add($_.FullName)
+                }
+            }
+        }
+    }
+
+    # Remove ONLY Ollama tags recorded as installed by this stack (never delete ollama\models).
+    $ollamaModelsDir = Join-Path $RootDir "ollama\models"
+    if (Test-Path -LiteralPath $ollamaModelsDir) {
+        $keptItems.Add("$ollamaModelsDir (directory preserved; only stack-tracked tags removed via 'ollama rm')")
+    }
+    $ollamaStateFile = Join-Path $RootDir "state\installed-ollama-models.json"
+    if (Test-Path -LiteralPath $ollamaStateFile) {
+        try {
+            $omData = Get-Content -LiteralPath $ollamaStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($tag in @($omData.tags)) {
+                if ([string]::IsNullOrWhiteSpace([string]$tag)) { continue }
+                if ($DryRun) {
+                    Write-Host "[DRY-RUN] Would run: ollama rm $tag" -ForegroundColor DarkCyan
+                } elseif (Get-Command ollama -ErrorAction SilentlyContinue) {
+                    & ollama rm ([string]$tag)
+                    if ($LASTEXITCODE -eq 0) { Write-Host "[OK] Removed stack Ollama model: $tag" -ForegroundColor Yellow }
+                    else { $skipped.Add("ollama rm $tag exited with $LASTEXITCODE") }
+                } else {
+                    $skipped.Add("ollama CLI not found; skipped removing tracked model '$tag'.")
+                }
+            }
+        } catch {
+            $skipped.Add("Failed to read ${ollamaStateFile}: $($_.Exception.Message)")
+        }
+    }
+
     if (Test-Path -LiteralPath $paths.LlamaDir) {
         Get-ChildItem -LiteralPath $paths.LlamaDir -File -ErrorAction SilentlyContinue |
             Where-Object { $_.Extension -in @(".exe", ".dll") } |
@@ -218,6 +324,32 @@ if ($PurgeModels) {
                 if ($DryRun) { Write-Host "[DRY-RUN] Would delete: $($_.FullName)" -ForegroundColor DarkCyan }
                 else { Remove-Item -LiteralPath $_.FullName -Force; Write-Host "[OK] Deleted: $($_.Name)" -ForegroundColor Yellow }
             }
+    }
+
+    if ($keptItems.Count -gt 0) {
+        Write-Host "`n[KEPT] Preserved user files and directories:" -ForegroundColor Green
+        foreach ($ki in ($keptItems | Select-Object -Unique)) {
+            Write-Host "  - $ki" -ForegroundColor Green
+        }
+    }
+}
+
+# Print remaining stack Docker images and removal command
+if (Get-Command docker -ErrorAction SilentlyContinue) {
+    $imgPatterns = @("open-webui", "speaches", "docling-serve", "searxng", "caddy", "local/mcp-tools", "local/tts-router", "local/jupyter-sandbox")
+    $remImgs = @(try {
+        & docker images --format "{{.Repository}}:{{.Tag}} ({{.ID}})" 2>$null | Where-Object {
+            $line = $_
+            $null -ne ($imgPatterns | Where-Object { $line -like "*$_*" })
+        }
+    } catch { @() })
+    if ($remImgs.Count -gt 0) {
+        Write-Host "`n[INFO] Remaining Docker images (remove manually if no longer needed):" -ForegroundColor DarkCyan
+        foreach ($im in $remImgs) { Write-Host "  - $im" -ForegroundColor DarkGray }
+        $refs = @($remImgs | ForEach-Object { ($_ -split ' ')[0] } | Where-Object { $_ -notlike '*:<none>' })
+        if ($refs.Count -gt 0) {
+            Write-Host "  Command: docker rmi $($refs -join ' ')" -ForegroundColor DarkGray
+        }
     }
 }
 

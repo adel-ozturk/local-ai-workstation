@@ -351,16 +351,45 @@ if (Test-Path -LiteralPath $setupPath) {
     }
 }
 
-# 10. Test Uninstall-AI-Stack -PurgeModels never targets docker\data (only -PurgeUserData does), and C: same-drive math
+# 10. Test Uninstall-AI-Stack -PurgeModels preserves user files, LoRAs, output/input/user, ollama\models, and docker\data (Step 14)
 $uninstallPath = Join-Path $repoRoot "scripts\Uninstall-AI-Stack.ps1"
 if (Test-Path -LiteralPath $uninstallPath) {
     $uDir = Join-Path $env:TEMP ("ai_uninst_" + [guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path (Join-Path $uDir "docker\data") -Force | Out-Null
-    New-Item -ItemType Directory -Path (Join-Path $uDir "ollama\models") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $uDir "docker\data"), (Join-Path $uDir "ollama\models"), (Join-Path $uDir "ComfyUI-app\output"), (Join-Path $uDir "ComfyUI-app\input"), (Join-Path $uDir "ComfyUI-app\user\default\workflows"), (Join-Path $uDir "ComfyUI-app\models\loras"), (Join-Path $uDir "ComfyUI-app\models\unet"), (Join-Path $uDir "ComfyUI-app\.venv"), (Join-Path $uDir "state") -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $uDir "docker\docker-compose.yml") -Value "services: {}" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $uDir "ComfyUI-app\output\user_render.png") -Value "png" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $uDir "ComfyUI-app\user\default\workflows\custom.json") -Value "{}" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $uDir "ComfyUI-app\models\loras\my_lora.safetensors") -Value "lora" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $uDir "ComfyUI-app\models\unet\z-image-turbo-Q4_K_M.gguf") -Value "cat-weight" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $uDir "ComfyUI-app\.venv\pyvenv.cfg") -Value "home=" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $uDir "ollama\models\user-own-blob") -Value "own" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $uDir "state\installed-ollama-models.json") -Value '{"schema_version":1,"tags":["gemma4:e4b"]}' -Encoding UTF8
+    $catPathReal = Join-Path $repoRoot "skills\local-ai-workstation\references\model-catalog.json"
     try {
-        $pmOut = (& $uninstallPath -RootDir $uDir -PurgeModels -DryRun 6>&1 | Out-String)
-        Assert-True (($pmOut -like "*ollama\models*") -and ($pmOut -notlike "*docker\data*")) "Uninstall-AI-Stack -PurgeModels deletes weights only and preserves docker\data"
+        $pmDry = (& $uninstallPath -RootDir $uDir -CatalogPath $catPathReal -PurgeModels -DryRun 6>&1 | Out-String)
+        Assert-True (($pmDry -like "*z-image-turbo-Q4_K_M.gguf*") -and ($pmDry -like "*ollama rm gemma4:e4b*") -and ($pmDry -notlike "*docker\data*")) "Step14: Uninstall -PurgeModels -DryRun targets catalog weights + tracked tag only"
+        Assert-True (Test-Path -LiteralPath (Join-Path $uDir "ComfyUI-app\models\unet\z-image-turbo-Q4_K_M.gguf")) "Step14: -DryRun deletes nothing"
+
+        # Execute real -PurgeModels on fake temp install folder with a stubbed Stop/ollama in a child pwsh
+        $fakeBin = Join-Path $uDir "fakebin"
+        New-Item -ItemType Directory -Path $fakeBin -Force | Out-Null
+        $olLog = Join-Path $uDir "ollama_rm.log"
+        Set-Content -LiteralPath (Join-Path $fakeBin "ollama.cmd") -Value "@echo %*>> `"$olLog`"`r`n@exit /b 0" -Encoding ASCII
+        $prevPath = $env:PATH
+        $env:PATH = "$fakeBin;$prevPath"
+        try {
+            $pmReal = (& $uninstallPath -RootDir $uDir -CatalogPath $catPathReal -PurgeModels 6>&1 | Out-String)
+        } finally {
+            $env:PATH = $prevPath
+        }
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $uDir "ComfyUI-app\models\unet\z-image-turbo-Q4_K_M.gguf"))) "Step14: catalog weight removed by -PurgeModels"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $uDir "ComfyUI-app\.venv"))) "Step14: ComfyUI-app\.venv removed by -PurgeModels"
+        Assert-True (Test-Path -LiteralPath (Join-Path $uDir "ComfyUI-app\output\user_render.png")) "Step14: user output image survives -PurgeModels"
+        Assert-True (Test-Path -LiteralPath (Join-Path $uDir "ComfyUI-app\user\default\workflows\custom.json")) "Step14: user workflow survives -PurgeModels"
+        Assert-True (Test-Path -LiteralPath (Join-Path $uDir "ComfyUI-app\models\loras\my_lora.safetensors")) "Step14: user LoRA survives -PurgeModels"
+        Assert-True (Test-Path -LiteralPath (Join-Path $uDir "ollama\models\user-own-blob")) "Step14: ollama\models directory and untracked blob survive -PurgeModels"
+        Assert-True ($pmReal -like "*KEPT*" -and (Test-Path -LiteralPath $olLog) -and ((Get-Content -LiteralPath $olLog -Raw) -match 'rm gemma4:e4b')) "Step14: only tracked Ollama tag passed to ollama rm and kept files listed"
+
         $puOut = (& $uninstallPath -RootDir $uDir -PurgeUserData -DryRun 6>&1 | Out-String)
         Assert-True ($puOut -like "*docker\data*") "Uninstall-AI-Stack -PurgeUserData explicitly targets docker\data"
     } finally {
