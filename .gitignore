@@ -12,6 +12,7 @@ stack.config.json
 install-state.json
 probe.json
 asset-manifest.json
+backups/
 state/
 .last_sync_hash
 .last_fw_sig

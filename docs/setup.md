@@ -189,3 +189,13 @@ pwsh -NoProfile -File tests/test_scripts.ps1
 - `scripts\Test-AI-Stack.ps1` verifies enabled containers, host UI reachability, host bridges, Jupyter air-gap, and firewall rules (pass `-Diagnose` for troubleshooting).
 - `scripts\Uninstall-AI-Stack.ps1` cleanly stops the stack and removes Desktop shortcuts (optional `-RemoveFirewallRules` and `-PurgeModels`).
 - Pass `-LocalhostOnly` to `scripts\harden_firewall.ps1` when `lan-https` is disabled (uses `docker-compose.localhost.yml` on `127.0.0.1:3000` while still blocking `:11434`, `:8085`, `:8188`, and `:3000` from the LAN).
+
+## 9. Backup and restore
+
+`Backup-StackState` saves `.env`, `stack.config.json`, `presets.ini`, `Caddyfile`, `settings.yml`, and an online SQLite backup of `docker/data/webui.db` to `<AI_ROOT>\backups\<yyyyMMdd-HHmmss>\` before upgrades and before `-Phase apply` on existing installs (keeps the newest 5 backups, restricted to the current user via `icacls`).
+
+To restore a backup:
+
+1. Stop the stack: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Stop-AI-Stack.ps1`
+2. Copy the backed-up files back to their original locations (`docker\.env`, `stack.config.json`, `llama-server\presets.ini`, `docker\Caddyfile`, `docker\searxng\settings.yml`, and `docker\data\webui.db`).
+3. Start the stack: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Start-AI-Stack.ps1 -NoBrowser`

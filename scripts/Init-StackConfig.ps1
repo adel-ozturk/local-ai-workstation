@@ -386,6 +386,33 @@ $envLines = @(
 if (-not [string]::IsNullOrWhiteSpace($ComfyFlags)) {
     $envLines += "COMFYUI_FLAGS=$ComfyFlags"
 }
+
+# Preserve any user-defined / non-owned keys in a dedicated # User settings block.
+$ownedEnvKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($ln in $envLines) {
+    if ($ln -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=') {
+        [void]$ownedEnvKeys.Add($Matches[1])
+    }
+}
+$preservedUserLines = New-Object System.Collections.Generic.List[string]
+if (Test-Path -LiteralPath $envFile) {
+    $rawPrevEnv = Get-Content -LiteralPath $envFile -Encoding UTF8 -ErrorAction SilentlyContinue
+    foreach ($prevLn in @($rawPrevEnv)) {
+        $tr = $prevLn.Trim()
+        if ([string]::IsNullOrWhiteSpace($tr) -or $tr.StartsWith("#")) { continue }
+        if ($tr -match '^([A-Za-z_][A-Za-z0-9_]*)\s*=') {
+            $kName = $Matches[1]
+            if (-not $ownedEnvKeys.Contains($kName)) {
+                $preservedUserLines.Add($prevLn)
+            }
+        }
+    }
+}
+if ($preservedUserLines.Count -gt 0) {
+    $envLines += ""
+    $envLines += "# User settings"
+    foreach ($ul in $preservedUserLines) { $envLines += $ul }
+}
 Write-Utf8NoBomLf -Path $envFile -Content (($envLines -join "`n") + "`n")
 
 # Caddyfile (when lan-https enabled; matches Caddyfile.example global options & security headers)
@@ -414,7 +441,7 @@ https://localhost:${WebUiPort}, https://127.0.0.1:${WebUiPort}, https://${LanIp}
 	}
 }
 "@
-    Write-Utf8NoBomLf -Path $caddyPath -Content $caddyContent
+    [void](Write-ManagedConfigFile -RootDir $RootDir -Path $caddyPath -Content $caddyContent)
 }
 
 # SearXNG settings.yml (when search enabled)
@@ -432,7 +459,7 @@ if ($finalModules -contains "search") {
     if (Test-Path -LiteralPath $searxExample) {
         $tpl = Get-Content -LiteralPath $searxExample -Raw -Encoding UTF8
         $tpl = [regex]::Replace($tpl, '(?m)^(\s*secret_key\s*:\s*).*$', "`$1`"$searxSecret`"")
-        Write-Utf8NoBomLf -Path $searxPath -Content $tpl
+        [void](Write-ManagedConfigFile -RootDir $RootDir -Path $searxPath -Content $tpl)
     } else {
         $minimalSearx = @"
 use_default_settings: true
@@ -445,7 +472,7 @@ search:
     - html
     - json
 "@
-        Write-Utf8NoBomLf -Path $searxPath -Content $minimalSearx
+        [void](Write-ManagedConfigFile -RootDir $RootDir -Path $searxPath -Content $minimalSearx)
     }
 }
 
@@ -518,7 +545,7 @@ temp = 0.6
 top-p = 0.95
 top-k = 20
 "@
-    Write-Utf8NoBomLf -Path $presetsPath -Content $presetsContent
+    [void](Write-ManagedConfigFile -RootDir $RootDir -Path $presetsPath -Content $presetsContent)
 }
 
 # Safely merge .wslconfig (write .ai-stack-original ONCE so repeated runs never lose the original)

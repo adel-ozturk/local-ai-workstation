@@ -807,6 +807,73 @@ try {
     Remove-Item -LiteralPath $fwTestRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# --- Step 11 & Step 12 (Plan v2): online SQLite backup & managed config file preservation ---
+$bakTestRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ai_step11_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path (Join-Path $bakTestRoot "docker\data"), (Join-Path $bakTestRoot "llama-server"), (Join-Path $bakTestRoot "docker\searxng") -Force | Out-Null
+try {
+    $pyExe = Join-Path $repoRoot ".venv\Scripts\python.exe"
+    if (-not (Test-Path -LiteralPath $pyExe)) { $pyExe = Find-LocalPythonExe -RootDir $repoRoot }
+
+    # 1. Online SQLite backup while database is actively written by a background writer process
+    $liveDb = Join-Path $bakTestRoot "docker\data\webui.db"
+    Write-Utf8NoBomLf -Path (Join-Path $bakTestRoot "docker\.env") -Content "WEBUI_SECRET_KEY=abc`n"
+    Write-Utf8NoBomLf -Path (Join-Path $bakTestRoot "stack.config.json") -Content "{}`n"
+    $stopFlag = Join-Path $bakTestRoot "stop.flag"
+    $readyFlag = Join-Path $bakTestRoot "ready.flag"
+    $initPy = "import sqlite3, sys; c=sqlite3.connect(sys.argv[1]); c.execute('PRAGMA journal_mode=WAL'); c.execute('CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)'); c.execute('INSERT INTO t (v) VALUES (?)', ('init',)); c.commit(); c.close()"
+    & $pyExe -c $initPy $liveDb
+    if ($LASTEXITCODE -ne 0) { throw "Step11 init sqlite failed" }
+    $writerCode = "import os, sqlite3, sys, time; db, ready, stop = sys.argv[1:4]; c=sqlite3.connect(db, timeout=10); open(ready,'w').write('ok'); i=0`nwhile not os.path.exists(stop):`n c.execute('INSERT INTO t (v) VALUES (?)', (f'row-{i}',)); c.commit(); i+=1; time.sleep(0.01)`nc.close()"
+    $writerScript = Join-Path $bakTestRoot "writer.py"
+    Write-Utf8NoBomLf -Path $writerScript -Content ($writerCode + "`n")
+    $writerProc = Start-Process -FilePath $pyExe -ArgumentList @($writerScript, $liveDb, $readyFlag, $stopFlag) -PassThru -WindowStyle Hidden
+    try {
+        for ($wi = 0; $wi -lt 40 -and -not (Test-Path -LiteralPath $readyFlag); $wi++) { Start-Sleep -Milliseconds 50 }
+        Start-Sleep -Milliseconds 150
+        $bakRes = Backup-StackState -RootDir $bakTestRoot -DbPath $liveDb -PythonExe $pyExe -KeepCount 5 -Timestamp "20270101-120001"
+        Assert-True ($bakRes.db_backed_up -eq $true) "Step11: Backup-StackState backed up active SQLite DB"
+        $copiedDb = Join-Path $bakRes.backup_dir "webui.db"
+        $chkPy = "import sqlite3, sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('PRAGMA integrity_check').fetchone()[0] + '|' + str(c.execute('SELECT COUNT(*) FROM t').fetchone()[0])); c.close()"
+        $chkOut = (& $pyExe -c $chkPy $copiedDb).Trim()
+        Assert-True ($chkOut -match '^ok\|([1-9]\d*)$') "Step11: backed-up SQLite DB passes PRAGMA integrity_check with live rows ($chkOut)"
+    } finally {
+        Write-Utf8NoBomLf -Path $stopFlag -Content "stop`n"
+        if ($writerProc -and -not $writerProc.HasExited) { $writerProc.WaitForExit(5000) | Out-Null }
+        if ($writerProc -and -not $writerProc.HasExited) { Stop-Process -Id $writerProc.Id -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Retention keeps newest 5
+    foreach ($ts in @("20270101-120002", "20270101-120003", "20270101-120004", "20270101-120005", "20270101-120006")) {
+        [void](Backup-StackState -RootDir $bakTestRoot -DbPath $liveDb -PythonExe $pyExe -KeepCount 5 -Timestamp $ts)
+    }
+    $keptBackups = @(Get-ChildItem -LiteralPath (Join-Path $bakTestRoot "backups") -Directory | Sort-Object Name)
+    Assert-True ($keptBackups.Count -eq 5 -and $keptBackups[0].Name -eq "20270101-120002") "Step11: Backup-StackState retains newest 5 backups"
+
+    # 2. Step 12: Write-ManagedConfigFile handles all 3 cases (no record -> .before-1.5.0, unchanged -> regen, user-edited -> .new)
+    $mFile = Join-Path $bakTestRoot "docker\Caddyfile"
+    Write-Utf8NoBomLf -Path $mFile -Content "old v1.4.1 content`n"
+    $a1 = Write-ManagedConfigFile -RootDir $bakTestRoot -Path $mFile -Content "v1.5.0 content`n"
+    Assert-True ($a1 -eq "backed_up_and_written" -and (Test-Path -LiteralPath "$mFile.before-1.5.0")) "Step12: unrecorded existing file saved as .before-1.5.0"
+
+    $a2 = Write-ManagedConfigFile -RootDir $bakTestRoot -Path $mFile -Content "v1.5.0 content v2`n"
+    Assert-True ($a2 -eq "regenerated" -and (Get-Content -LiteralPath $mFile -Raw) -eq "v1.5.0 content v2`n") "Step12: unmodified generated file regenerated"
+
+    Write-Utf8NoBomLf -Path $mFile -Content "user custom edit`n"
+    $a3 = Write-ManagedConfigFile -RootDir $bakTestRoot -Path $mFile -Content "v1.5.0 content v3`n"
+    Assert-True ($a3 -eq "kept_user_edit" -and (Get-Content -LiteralPath $mFile -Raw) -eq "user custom edit`n" -and (Test-Path -LiteralPath "$mFile.new")) "Step12: user-edited file preserved and new version written to .new"
+
+    # 3. Step 12: Init-StackConfig preserves custom WORKSPACE_DIR across two runs
+    $envTestRoot = Join-Path $bakTestRoot "env_keep"
+    New-Item -ItemType Directory -Path (Join-Path $envTestRoot "docker") -Force | Out-Null
+    Write-Utf8NoBomLf -Path (Join-Path $envTestRoot "docker\.env") -Content "WEBUI_SECRET_KEY=0123456789abcdef0123456789abcdef`nWORKSPACE_DIR=C:\CustomWorkspace`nMY_CUSTOM_FLAG=yes`n"
+    & (Join-Path $repoRoot "scripts\Init-StackConfig.ps1") -RootDir $envTestRoot -Modules core,search -Tier T3 -SkipWslConfig -SkipState -SkipAutoProbe | Out-Null
+    & (Join-Path $repoRoot "scripts\Init-StackConfig.ps1") -RootDir $envTestRoot -Modules core,search -Tier T3 -SkipWslConfig -SkipState -SkipAutoProbe | Out-Null
+    $envAfter = Get-Content -LiteralPath (Join-Path $envTestRoot "docker\.env") -Raw -Encoding UTF8
+    Assert-True ($envAfter -match '# User settings' -and $envAfter -match 'WORKSPACE_DIR=C:\\CustomWorkspace' -and $envAfter -match 'MY_CUSTOM_FLAG=yes') "Step12: custom WORKSPACE_DIR and user vars survive two Init-StackConfig runs"
+} finally {
+    Remove-Item -LiteralPath $bakTestRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1

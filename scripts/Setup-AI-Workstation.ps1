@@ -182,6 +182,12 @@ if ($Phase -eq "apply") {
         throw "Refusing to install inside OneDrive folder '$RootDir'. Choose a local path like C:\AI or E:\LocalAI (or pass -AllowOneDrive)."
     }
 
+    if ($hasExistingCfg) {
+        Write-Host "[BACKUP] Existing install detected; creating online state backup..." -ForegroundColor Cyan
+        $bak = Backup-StackState -RootDir $RootDir
+        Write-Host "      [OK] Backed up $($bak.files -join ', ') to $($bak.backup_dir)" -ForegroundColor Green
+    }
+
     if (-not (Test-Path -LiteralPath $probePath)) {
         Write-Host "[1/7] Running hardware probe ($probePath)..." -ForegroundColor Cyan
         & $probeScript -OutFile $probePath -Json *> $null
