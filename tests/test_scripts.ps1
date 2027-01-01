@@ -976,6 +976,69 @@ try {
     Remove-Item -LiteralPath $s16Root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# --- Steps 18, 19, 20, 23, 24 (Plan v2): exact Ollama tag, air-gap PY_OK, LAN IP drift, fit-filtered CHAT_MODELS, memory budgets, tier status ---
+$s18Root = Join-Path ([System.IO.Path]::GetTempPath()) ("ai_step18_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $s18Root -Force | Out-Null
+try {
+    # Step 18: Test-OllamaTagPresent exact column-1 match (qwen3.5:9b must NOT match qwen3.5:9b-64k)
+    $tScriptTxt = Get-Content -LiteralPath (Join-Path $repoRoot "scripts\Test-AI-Stack.ps1") -Raw -Encoding UTF8
+    Assert-True ($tScriptTxt -match 'function Test-OllamaTagPresent') "Step18: Test-AI-Stack.ps1 defines Test-OllamaTagPresent"
+    Assert-True ($tScriptTxt -match 'PY_OK') "Step18: Test-InternalContainerIsolation verifies Python runs before checking blocked network"
+    Assert-True ($tScriptTxt -match '1\.1\.1\.1') "Step18: Test-InternalContainerIsolation checks fixed public IP 1.1.1.1"
+    Assert-True ($tScriptTxt -match 'Test-BackendFirewallRules') "Step18: Test-AI-Stack.ps1 checks all 3 backend ports via Test-BackendFirewallRules"
+
+    $fnMatch = [regex]::Match($tScriptTxt, '(?s)function Test-OllamaTagPresent\s*\{.*?\n\}')
+    if ($fnMatch.Success) {
+        Invoke-Expression $fnMatch.Value
+        $fakeOl = "NAME                 ID              SIZE      MODIFIED`nqwen3.5:9b-64k       abc123          6.1 GB    1 day ago`nbge-m3:latest        def456          1.2 GB    1 day ago"
+        Assert-True (-not (Test-OllamaTagPresent -OllamaListOutput $fakeOl -ExpectedTag "qwen3.5:9b")) "Step18: qwen3.5:9b does NOT falsely match qwen3.5:9b-64k"
+        Assert-True (Test-OllamaTagPresent -OllamaListOutput $fakeOl -ExpectedTag "qwen3.5:9b-64k") "Step18: qwen3.5:9b-64k matches exact tag"
+        Assert-True (Test-OllamaTagPresent -OllamaListOutput $fakeOl -ExpectedTag "bge-m3") "Step18: bge-m3 normalizes to bge-m3:latest"
+    }
+
+    # Step 18: Start-AI-Stack explicit exit summary
+    $startTxt = Get-Content -LiteralPath (Join-Path $repoRoot "scripts\Start-AI-Stack.ps1") -Raw -Encoding UTF8
+    Assert-True ($startTxt -match '\$startFailures\s*=\s*New-Object' -and $startTxt -match 'exit 1' -and $startTxt -match 'exit 0') "Step18: Start-AI-Stack.ps1 aggregates failures and returns explicit exit code"
+
+    # Step 19: Setup-AI-Workstation stops on LAN IP drift when lan-https enabled
+    $driftRoot = Join-Path $s18Root "drift"
+    New-Item -ItemType Directory -Path $driftRoot -Force | Out-Null
+    Write-Utf8NoBomLf -Path (Join-Path $driftRoot "stack.config.json") -Content '{"lan_enabled":true,"lan_ip":"192.168.1.100","lan_subnet":"192.168.1.0/24","webui_port":3000}'
+    $driftProbe = Join-Path $s18Root "drift_probe.json"
+    Write-Utf8NoBomLf -Path $driftProbe -Content '{"gpu":{"nvidia":{"present":true,"vram_total_mib":12282}},"ram":{"total_gib":32},"network":{"ip":"10.0.0.50","subnet_cidr":"10.0.0.0/24"},"recommendation":{"tier":"T3","recommended_modules":["core","lan-https"]}}'
+    $driftOut = (& powershell -NoProfile -ExecutionPolicy Bypass -File $setupPath -Phase apply -RootDir $driftRoot -ProbeJson $driftProbe -Approved 2>&1 | Out-String)
+    Assert-True ($LASTEXITCODE -eq 1 -and $driftOut -match 'Network changed' -and $driftOut -match '-RefreshFromProbe') "Step19: Setup-AI-Workstation stops and explains options on LAN IP drift"
+
+    # Step 20: Init-StackConfig filters T5 chat_models on 24GB GPU + 16GB RAM (must drop gemma4:26b) and writes CHAT_MODELS to .env
+    $fitRoot = Join-Path $s18Root "fit_t5"
+    New-Item -ItemType Directory -Path $fitRoot -Force | Out-Null
+    $fitProbe = Join-Path $s18Root "fit_probe.json"
+    Write-Utf8NoBomLf -Path $fitProbe -Content '{"gpu":{"nvidia":{"present":true,"vram_total_mib":24576,"compute_cap":8.9}},"ram":{"total_gib":16},"recommendation":{"tier":"T5","recommended_modules":["core","search"],"ollama_embed_model":"bge-m3:latest"}}'
+    & (Join-Path $repoRoot "scripts\Init-StackConfig.ps1") -RootDir $fitRoot -ProbeJson $fitProbe -Modules core,search -SkipWslConfig -SkipState -SkipAutoProbe | Out-Null
+    $fitCfg = Get-Content -LiteralPath (Join-Path $fitRoot "stack.config.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    $fitEnv = Read-DotEnvFile -EnvPath (Join-Path $fitRoot "docker\.env")
+    Assert-True ((@($fitCfg.chat_models) -notcontains "gemma4:26b") -and ($fitEnv.ContainsKey("CHAT_MODELS")) -and ($fitEnv["CHAT_MODELS"] -notmatch "gemma4:26b")) "Step20: T5 24GB GPU + 16GB RAM filters out gemma4:26b and writes CHAT_MODELS to .env"
+
+    # Step 23: Memory budgets for 16, 24, and 32 GB hosts with all modules
+    $allMods = @("core", "rag", "search", "heavy-llm", "voice", "media", "sandbox", "lan-https")
+    $mb16 = Get-MemoryBudget -Modules $allMods -WslMemoryGb 4 -SwapGb 4 -LowRamMode $true
+    $mb24 = Get-MemoryBudget -Modules $allMods -WslMemoryGb 6 -SwapGb 4 -LowRamMode $false
+    $mb32 = Get-MemoryBudget -Modules $allMods -WslMemoryGb 8 -SwapGb 4 -LowRamMode $false
+    Assert-True ($mb16.exceeds_vm -eq $true -and $mb24.exceeds_vm -eq $true -and $mb32.exceeds_vm -eq $true) "Step23: Get-MemoryBudget reports exceeds_vm accurately for 16/24/32 GB full stack"
+
+    # Step 24: -Phase plan output displays tested / experimental tier status
+    $p32Probe = Join-Path $s18Root "p32.json"
+    Write-Utf8NoBomLf -Path $p32Probe -Content '{"cpu":{"wmi_available":true},"gpu":{"nvidia":{"present":true,"vram_total_mib":12282,"compute_cap":8.9}},"ram":{"total_gib":32},"tools":{"wsl":{"wsl_enabled":true}},"occupied_ports":{},"network":{"interface":"Ethernet","network_category":"Private"},"recommendation":{"tier":"T3","tier_status":"tested","recommended_modules":["core","search"],"blocked_modules":{}}}'
+    $p32Text = (& powershell -NoProfile -ExecutionPolicy Bypass -File $setupPath -Phase plan -RootDir $repoRoot -ProbeJson $p32Probe | Out-String)
+    Assert-True ($p32Text -match 'T3 \(tested\)') "Step24: -Phase plan displays (tested) for T3 12GB/32GB"
+    $p8Probe = Join-Path $s18Root "p8.json"
+    Write-Utf8NoBomLf -Path $p8Probe -Content '{"cpu":{"wmi_available":true},"gpu":{"nvidia":{"present":true,"vram_total_mib":8188,"compute_cap":8.9}},"ram":{"total_gib":16},"tools":{"wsl":{"wsl_enabled":true}},"occupied_ports":{},"network":{"interface":"Ethernet","network_category":"Private"},"recommendation":{"tier":"T2","tier_status":"experimental","recommended_modules":["core","search"],"blocked_modules":{}}}'
+    $p8Text = (& powershell -NoProfile -ExecutionPolicy Bypass -File $setupPath -Phase plan -RootDir $repoRoot -ProbeJson $p8Probe | Out-String)
+    Assert-True ($p8Text -match 'T2 \(experimental\)') "Step24: -Phase plan displays (experimental) for T2"
+} finally {
+    Remove-Item -LiteralPath $s18Root -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1

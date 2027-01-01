@@ -433,12 +433,16 @@ if ($webuiReady) {
         }
         Write-Utf8NoBomLf -Path $hashFile -Content "$curHash`n"
     } else {
+        $syncFailMsg = "sync_webui_config.py failed (exit $LASTEXITCODE): $($syncOutput -join ' ')"
+        $startFailures.Add($syncFailMsg)
         if ($BootstrapOnline) { $bootstrapFailed = $true }
-        Write-Host "      [WARN] sync_webui_config.py failed (exit $LASTEXITCODE): $($syncOutput -join ' ')" -ForegroundColor Red
+        Write-Host "      [WARN] $syncFailMsg" -ForegroundColor Red
     }
 } else {
+    $healthFailMsg = "Open WebUI did not pass /health within $($webuiMaxChecks * 2)s; skipped sync_webui_config.py"
+    $startFailures.Add($healthFailMsg)
     if ($BootstrapOnline) { $bootstrapFailed = $true }
-    Write-Host "      [WARN] Open WebUI did not pass /health within $($webuiMaxChecks * 2)s; skipped sync_webui_config.py" -ForegroundColor Yellow
+    Write-Host "      [WARN] $healthFailMsg" -ForegroundColor Yellow
 }
 
 # 6. Start native ComfyUI (only when media module is enabled) with ONLY LLAMA_SERVER_API_KEY.
@@ -506,7 +510,22 @@ if ($mediaEnabled) {
     }
 }
 
-# 7. Status summary.
+# 7. Verify all expected active-profile containers are running (Step 18).
+$expectedRunContainers = New-Object System.Collections.Generic.List[string]
+$expectedRunContainers.Add("open-webui")
+if ($activeProfiles -contains "rag") { $expectedRunContainers.Add("open-webui-docling") }
+if ($activeProfiles -contains "search") { $expectedRunContainers.Add("open-webui-searxng") }
+if ($activeProfiles -contains "voice") { $expectedRunContainers.Add("open-webui-speaches"); $expectedRunContainers.Add("open-webui-tts-router") }
+if ($activeProfiles -contains "sandbox") { $expectedRunContainers.Add("open-webui-jupyter"); $expectedRunContainers.Add("open-webui-mcp-web"); $expectedRunContainers.Add("open-webui-mcp-workspace") }
+if ($activeProfiles -contains "lan-https") { $expectedRunContainers.Add("open-webui-caddy") }
+foreach ($ec in $expectedRunContainers) {
+    $ecStatus = (& docker inspect -f "{{.State.Status}}" $ec 2>$null | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or "$ecStatus".Trim() -ne "running") {
+        $startFailures.Add("Expected container not running: $ec (status='$ecStatus')")
+    }
+}
+
+# 8. Status summary & honest exit code (Step 18).
 Write-Host ""
 Write-Host "=== Stack status ===" -ForegroundColor Cyan
 docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
@@ -528,6 +547,13 @@ if (-not $NoBrowser) {
     Start-Process $localUrl
 }
 if ($BootstrapOnline -and $bootstrapFailed) {
-    Write-Host "[ERROR] One or more -BootstrapOnline cache/sync steps failed. Resolve the errors above before switching to offline mode." -ForegroundColor Red
+    $startFailures.Add("One or more -BootstrapOnline cache/sync steps failed.")
+}
+if ($startFailures.Count -gt 0) {
+    Write-Host "[ERROR] Stack startup finished with $($startFailures.Count) failure(s):" -ForegroundColor Red
+    foreach ($sf in $startFailures) {
+        Write-Host "  - $sf" -ForegroundColor Red
+    }
     exit 1
 }
+exit 0

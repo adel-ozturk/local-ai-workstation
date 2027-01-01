@@ -67,12 +67,31 @@ try {
 docker exec open-webui python3 -c "import urllib.request; urllib.request.urlopen('http://host.docker.internal:11434/api/version', timeout=4)" *> $null
 if ($LASTEXITCODE -eq 0) { Pass "Docker -> Ollama bridge (:11434) OK" } else { Fail "Docker -> Ollama bridge (:11434) failed" }
 
+function Test-OllamaTagPresent {
+    param(
+        [string]$OllamaListOutput,
+        [Parameter(Mandatory = $true)]
+        [string]$ExpectedTag
+    )
+    if ([string]::IsNullOrWhiteSpace($OllamaListOutput)) { return $false }
+    $normExp = $ExpectedTag.Trim().ToLowerInvariant()
+    if ($normExp -notlike "*:*") { $normExp = "${normExp}:latest" }
+    foreach ($line in ($OllamaListOutput -split "`r?`n")) {
+        $trim = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($trim) -or $trim -match '^NAME\s+') { continue }
+        $col1 = (($trim -split '\s+')[0]).Trim().ToLowerInvariant()
+        if ($col1 -notlike "*:*") { $col1 = "${col1}:latest" }
+        if ($col1 -eq $normExp) { return $true }
+    }
+    return $false
+}
+
 $manifestPath = Join-Path $RootDir "stack.config.json"
 if ((Test-Path -LiteralPath $manifestPath) -and (Get-Command ollama -ErrorAction SilentlyContinue)) {
     $olList = (& ollama list 2>$null) -join "`n"
     $cfg = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if (($modules -contains "rag") -and $cfg.rag_embed_model) {
-        if ($olList -match [regex]::Escape([string]$cfg.rag_embed_model)) {
+        if (Test-OllamaTagPresent -OllamaListOutput $olList -ExpectedTag ([string]$cfg.rag_embed_model)) {
             Pass "Ollama embedding model present: $($cfg.rag_embed_model)"
         } else {
             Fail "Ollama embedding model missing: $($cfg.rag_embed_model)"
@@ -92,7 +111,7 @@ if ((Test-Path -LiteralPath $manifestPath) -and (Get-Command ollama -ErrorAction
         }
     }
     foreach ($cm in $expectedChats) {
-        if ($olList -match [regex]::Escape([string]$cm)) {
+        if (Test-OllamaTagPresent -OllamaListOutput $olList -ExpectedTag ([string]$cm)) {
             Pass "Ollama chat model present: $cm"
         } else {
             Fail "Ollama chat model missing: $cm"
@@ -114,9 +133,15 @@ assert c.execute("SELECT COUNT(*) FROM user WHERE role='admin'").fetchone()[0] >
 if ($LASTEXITCODE -eq 0) { Pass "Open WebUI admin account present" } else { StrictCheck "Open WebUI admin account not created yet (create admin account in browser then run sync_webui_config.py)" }
 
 function Test-InternalContainerIsolation([string]$ContainerName) {
-    docker exec $ContainerName python3 -c "import urllib.request; urllib.request.urlopen('https://example.com', timeout=3)" *> $null
-    if ($LASTEXITCODE -ne 0) { Pass "${ContainerName}: outbound internet blocked" }
-    else { Fail "${ContainerName}: outbound internet FAILED (reached example.com!)" }
+    $pyOk = docker exec $ContainerName python3 -c "print('PY_OK')" 2>$null
+    if ($LASTEXITCODE -ne 0 -or ("$pyOk".Trim() -ne "PY_OK")) {
+        Fail "${ContainerName}: cannot execute Python inside container (is it running?)"
+        return
+    }
+
+    docker exec $ContainerName python3 -c "import socket; s=socket.create_connection(('1.1.1.1', 443), 2); s.close()" *> $null
+    if ($LASTEXITCODE -ne 0) { Pass "${ContainerName}: outbound internet (1.1.1.1:443) blocked" }
+    else { Fail "${ContainerName}: outbound internet FAILED (reached 1.1.1.1:443!)" }
 
     docker exec $ContainerName python3 -c "import socket; s=socket.create_connection(('host.docker.internal', 11434), 2); s.close()" *> $null
     if ($LASTEXITCODE -ne 0) { Pass "${ContainerName}: host.docker.internal:11434 blocked" }
@@ -195,16 +220,16 @@ if ($modules -contains "heavy-llm") {
             Fail "llama-server authenticated /models check failed: $($_.Exception.Message)"
         }
     }
+}
 
-    if (($modules -contains "heavy-llm") -or ($modules -contains "media")) {
-        @'
+if (($modules -contains "heavy-llm") -or ($modules -contains "media")) {
+    @'
 import sqlite3
 c = sqlite3.connect('/app/backend/data/webui.db')
 f = c.execute("SELECT is_active FROM function WHERE id='vram_arbitrator'").fetchone()
 assert f and f[0] == 1
 '@ | docker exec -i open-webui python3 - *> $null
-        if ($LASTEXITCODE -eq 0) { Pass "Open WebUI active vram_arbitrator filter verified" } else { StrictCheck "vram_arbitrator filter not yet synced (create admin account then run sync_webui_config.py)" }
-    }
+    if ($LASTEXITCODE -eq 0) { Pass "Open WebUI active vram_arbitrator filter verified" } else { StrictCheck "vram_arbitrator filter not yet synced (create admin account then run sync_webui_config.py)" }
 }
 
 if ($modules -contains "media") {
@@ -230,12 +255,11 @@ if ($modules -contains "media") {
     }
 }
 
-# 4. Firewall rules presence
-$fwRules = @(Get-NetFirewallRule -DisplayName 'AI-Stack:*' -ErrorAction SilentlyContinue)
-if ($fwRules.Count -gt 0) {
-    Pass "Windows Firewall rules present ($($fwRules.Count) AI-Stack rules)"
+# 4. Firewall rules verification (enabled block rules must exist for all 3 backend ports: 11434, 8188, 8085)
+if (Test-BackendFirewallRules) {
+    Pass "Windows Firewall block rules verified for ports 11434, 8188, and 8085"
 } else {
-    StrictCheck "No 'AI-Stack:*' Windows Firewall rules found; run scripts/harden_firewall.ps1 as Administrator."
+    StrictCheck "Missing enabled 'AI-Stack:*' Windows Firewall block rules for one or more backend ports (11434, 8188, 8085); run scripts/harden_firewall.ps1 as Administrator."
 }
 
 # 5. Optional diagnostic checks

@@ -48,6 +48,10 @@ class Filter:
             default="",
             description="Optional override; leave empty to read OPENAI_API_KEY from environment at runtime",
         )
+        llama_model_ids: str = Field(
+            default="qwen4-35b-a3b,qwen4-35b-a3b-32k",
+            description="Fallback comma-separated llama-server model IDs used when /models returns an empty list",
+        )
         preserve_embedding_models: bool = Field(
             default=True,
             description="Keep small embedding models (e.g. bge-m3) in VRAM when switching to llama-server",
@@ -134,6 +138,8 @@ class Filter:
             return
         entries = mdata.get("data", []) if (status == 200 and isinstance(mdata, dict)) else []
         llama_ids = {e.get("id") for e in entries if e.get("id")}
+        if not llama_ids and self.valves.llama_model_ids:
+            llama_ids = {m.strip() for m in self.valves.llama_model_ids.split(",") if m.strip()}
         loaded_llama = [
             e.get("id")
             for e in entries
@@ -149,7 +155,6 @@ class Filter:
         is_llama_target = (
             model_id in llama_ids
             or (bool(base_model_id) and base_model_id in llama_ids)
-            or owned_by == "openai"
         )
 
         if is_llama_target:

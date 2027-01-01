@@ -524,3 +524,28 @@ def test_sync_wp9_low_ram_disables_reranker_and_respects_env(sync_env, monkeypat
     assert store["rag.reranking_model"] == ""
     assert store["rag.enable_hybrid_search"] is False
     assert store["rag.enable_hybrid_search_enriched_texts"] is False
+
+
+def test_sync_step20_exposes_chat_models_publicly_on_create_only(sync_env, monkeypatch: pytest.MonkeyPatch):
+    mod, _, _, db_path = sync_env
+    monkeypatch.setenv("AI_STACK_MODULES", "core")
+    monkeypatch.setenv("CHAT_MODELS", "gemma4:12b,qwen3.5:9b")
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: None)
+    orig_preset = mod._sync_model_preset
+    monkeypatch.setattr(mod, "_sync_model_preset", lambda **kw: orig_preset(**{**kw, "db_path": str(db_path)}))
+
+    asyncio.run(mod.sync())
+    conn = sqlite3.connect(str(db_path))
+    ids = {r[0] for r in conn.execute("SELECT id FROM model").fetchall()}
+    grants = {r[0] for r in conn.execute("SELECT resource_id FROM access_grant WHERE principal_id='*'").fetchall()}
+    conn.execute("DELETE FROM access_grant WHERE resource_id='gemma4:12b'")
+    conn.commit()
+    conn.close()
+    assert {"gemma4:12b", "qwen3.5:9b"}.issubset(ids)
+    assert {"gemma4:12b", "qwen3.5:9b"}.issubset(grants)
+
+    asyncio.run(mod.sync())
+    conn = sqlite3.connect(str(db_path))
+    cnt = conn.execute("SELECT COUNT(*) FROM access_grant WHERE resource_id='gemma4:12b'").fetchone()[0]
+    conn.close()
+    assert cnt == 0

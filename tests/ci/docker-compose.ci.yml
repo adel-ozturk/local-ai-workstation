@@ -9,6 +9,7 @@ services:
       - WEBUI_ADMIN_PASSWORD=ci-throwaway-password-123
       - WEBUI_ADMIN_NAME=CI Admin
       - AI_STACK_MODULES=core,search,sandbox
+      - CHAT_MODELS=gemma4:12b
       - ENABLE_HEAVY_LLM=False
       - ENABLE_IMAGE_GEN=False
       - ENABLE_IMAGE_EDIT=False

@@ -240,3 +240,40 @@ def test_llama_unload_timeout_logs_warning(arbitrator, monkeypatch: pytest.Monke
     with caplog.at_level("WARNING"):
         arbitrator._arbitrate_sync("gemma4:12b")
     assert any("Timed out waiting for llama-server to unload" in rec.message for rec in caplog.records)
+
+
+def test_step21_foreign_openai_provider_does_not_evict_ollama(arbitrator, monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[str, dict | None]] = []
+
+    def fake_http(url, payload=None, timeout=3.0, bearer=None):
+        calls.append((url, payload))
+        if url.endswith("/models"):
+            return 200, {"data": [{"id": "qwen4-35b-a3b", "status": {"value": "unloaded"}}]}
+        if url.endswith("/api/ps"):
+            return 200, {"models": [{"name": "gemma4:12b"}]}
+        if url.endswith("/api/generate"):
+            return 200, {}
+        return 0, {}
+
+    monkeypatch.setattr(arbitrator, "_http_json", fake_http)
+    model_meta = {"id": "gpt-4o", "owned_by": "openai", "info": {"base_model_id": ""}}
+    asyncio.run(arbitrator.inlet({"model": "gpt-4o"}, __model__=model_meta))
+    assert not any(url.endswith("/api/generate") for url, _ in calls)
+
+
+def test_step21_fallback_llama_model_ids_when_models_empty(arbitrator, monkeypatch: pytest.MonkeyPatch):
+    evicted: list[str] = []
+
+    def fake_http(url, payload=None, timeout=3.0, bearer=None):
+        if url.endswith("/models"):
+            return 200, {"data": []}
+        if url.endswith("/api/ps"):
+            return 200, {"models": [] if evicted else [{"name": "gemma4:12b"}]}
+        if url.endswith("/api/generate"):
+            evicted.append(payload["model"])
+            return 200, {}
+        return 0, {}
+
+    monkeypatch.setattr(arbitrator, "_http_json", fake_http)
+    arbitrator._arbitrate_sync("qwen4-35b-a3b")
+    assert evicted == ["gemma4:12b"]

@@ -154,6 +154,28 @@ asyncio.run(go())
     assert exec_st >= 400, f"SECURITY FAIL: normal user executed code on backend! status={exec_st} body={exec_body}"
     print(f"STEP3_USER_BLOCKED_OK status={exec_st}")
 
+    # 2c. Verify Step 20: normal user sees CHAT_MODELS (gemma4:12b) and removed public grant stays removed after re-sync.
+    m_st, m_body = http_json(f"{base_url}/api/models", token=user_tok)
+    assert m_st == 200, f"GET /api/models failed for normal user: {m_st} {m_body}"
+    model_ids = {m.get("id") for m in (m_body.get("data") or []) if isinstance(m, dict)}
+    assert "gemma4:12b" in model_ids, f"Normal user cannot see gemma4:12b: {sorted(x for x in model_ids if x)}"
+    print("STEP20_USER_SEES_MODEL_OK")
+
+    drop_grant_py = (
+        "import sqlite3; c=sqlite3.connect('/app/backend/data/webui.db'); "
+        "c.execute(\"DELETE FROM access_grant WHERE resource_id='gemma4:12b'\"); c.commit(); "
+        "assert c.execute(\"SELECT COUNT(*) FROM access_grant WHERE resource_id='gemma4:12b'\").fetchone()[0]==0"
+    )
+    run(["docker", "exec", "open-webui", "python3", "-c", drop_grant_py])
+    run(["docker", "exec", "open-webui", "python3", "/app/sync_webui_config.py"])
+    chk_grant_py = (
+        "import sqlite3; c=sqlite3.connect('/app/backend/data/webui.db'); "
+        "print(c.execute(\"SELECT COUNT(*) FROM access_grant WHERE resource_id='gemma4:12b'\").fetchone()[0])"
+    )
+    cnt_after = run(["docker", "exec", "open-webui", "python3", "-c", chk_grant_py]).stdout.strip()
+    assert cnt_after == "0", f"Removed public grant was re-added by sync! count={cnt_after}"
+    print("STEP20_GRANT_REMOVAL_PRESERVED_OK")
+
     # 3. Verify internal containers have NO outbound internet and NO host.docker.internal:11434 access.
     for cname in ("open-webui-jupyter", "open-webui-mcp-workspace"):
         net_out = run(

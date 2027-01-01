@@ -223,6 +223,8 @@ async def sync(reset_managed: bool = False, state_path: Path | None = None) -> N
         rag_hybrid_enabled = bool(rag_reranking_model)
     voice_model_id = os.environ.get("VOICE_MODEL_ID", "gemma4-voice:e4b").strip()
     heavy_llm_presets = _parse_csv_env("HEAVY_LLM_PRESETS", DEFAULT_HEAVY_LLM_PRESETS)
+    raw_chat_models = os.environ.get("CHAT_MODELS", "")
+    chat_models = [m.strip() for m in raw_chat_models.split(",") if m.strip()]
 
     state = _load_sync_state(state_path)
     state_keys: dict[str, Any] = state["keys"]
@@ -709,6 +711,22 @@ async def sync(reset_managed: bool = False, state_path: Path | None = None) -> N
                     reset_managed=reset_managed,
                 )
             )
+
+    # Step 20: create saved rows with public read grant (first creation only) for installed chat models
+    for cm in chat_models:
+        if cm == voice_model_id:
+            continue
+        sqlite_results.append(
+            _sync_model_preset(
+                model_id=cm,
+                param_updates={},
+                default_description=f"Local Ollama chat model ({cm})",
+                grant_public=True,
+                meta_updates={},
+                sync_state=state,
+                reset_managed=reset_managed,
+            )
+        )
 
     if heavy_llm_enabled or media_enabled:
         sqlite_results.append(_sync_vram_arbitrator_filter())
