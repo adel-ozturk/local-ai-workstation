@@ -629,6 +629,38 @@ if (Test-Path -LiteralPath $installAssetsPath) {
     }
 }
 
+# 15. WP9: Low-RAM reranker disable, Get-MemoryBudget, and tier_status labels
+$mbOk = Get-MemoryBudget -Modules @("core", "search") -WslMemoryGb 8 -SwapGb 4 -LowRamMode $false
+Assert-True ($mbOk.status -eq "ok" -and (-not $mbOk.exceeds_vm)) "WP9: Get-MemoryBudget returns ok when sum fits in WSL VM"
+
+$mbWarn = Get-MemoryBudget -Modules @("core", "rag", "search", "voice", "sandbox", "lan-https") -WslMemoryGb 8 -SwapGb 4 -LowRamMode $false
+Assert-True ($mbWarn.status -eq "warn" -and $mbWarn.exceeds_vm -and (-not $mbWarn.exceeds_vm_plus_swap)) "WP9: Get-MemoryBudget warns when full stack exceeds 8GB VM"
+
+$mbBlock = Get-MemoryBudget -Modules @("core", "rag", "search", "voice", "sandbox", "lan-https") -WslMemoryGb 2 -SwapGb 1 -LowRamMode $false
+Assert-True ($mbBlock.status -eq "block" -and $mbBlock.exceeds_vm_plus_swap) "WP9: Get-MemoryBudget blocks when sum exceeds VM + swap"
+
+$t3Tested = Get-RecommendedTier -HasNvidia $true -VramMiB 12288 -RamGiB 32 -ComputeCap 8.9 -CudaVersion 13.0
+$t2Exp = Get-RecommendedTier -HasNvidia $true -VramMiB 8192 -RamGiB 16 -ComputeCap 8.9 -CudaVersion 13.0
+Assert-True ($t3Tested.tier_status -eq "tested" -and $t2Exp.tier_status -eq "experimental") "WP9: only T3 (12GB VRAM, 32GB RAM) is marked tested; others are experimental"
+
+$wp9Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("ai_wp9_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $wp9Dir -Force | Out-Null
+try {
+    & $initPath -RootDir $wp9Dir -Modules "core,rag" -Tier "T3" -WslMemoryGb 4 -LowRamMode -SkipWslConfig -SkipState | Out-Null
+    $wp9Env = Read-DotEnvFile -EnvPath (Join-Path $wp9Dir "docker\.env")
+    Assert-True ($wp9Env["RAG_RERANKING_MODEL"] -eq "" -and $wp9Env["ENABLE_RAG_HYBRID_SEARCH"] -eq "False") "WP9: LOW_RAM_MODE writes empty RAG_RERANKING_MODEL and disables hybrid search"
+
+    $budgetBlocked = $false
+    try {
+        & $initPath -RootDir $wp9Dir -Modules "core,rag,search,voice,sandbox,lan-https" -Tier "T3" -WslMemoryGb 1 -SkipWslConfig -SkipState | Out-Null
+    } catch {
+        $budgetBlocked = ($_.Exception.Message -like "*exceed WSL2 VM + swap*")
+    }
+    Assert-True $budgetBlocked "WP9: Init-StackConfig blocks when container limits exceed VM + swap without -ForceIncompatible"
+} finally {
+    Remove-Item -LiteralPath $wp9Dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1

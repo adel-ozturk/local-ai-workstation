@@ -129,8 +129,14 @@ if ($modules -contains "rag") {
     if ($LASTEXITCODE -eq 0) { Pass "RAG Docling bridge (:5001) OK" } else { Fail "RAG Docling bridge (:5001) failed" }
     Test-InternalContainerIsolation "open-webui-docling"
 
-    docker exec open-webui python3 -c "from pathlib import Path; assert any(Path('/app/backend/data/cache/embedding/models').glob('*bge-reranker-v2-m3*')) or any(Path('/app/backend/data/cache/huggingface/hub').glob('*bge-reranker-v2-m3*'))" *> $null
-    if ($LASTEXITCODE -eq 0) { Pass "RAG reranker cache (bge-reranker-v2-m3) present" } else { StrictCheck "RAG reranker cache not detected yet (run Start-AI-Stack.ps1 -BootstrapOnline)" }
+    $lowRamTest = ($envMap.ContainsKey("LOW_RAM_MODE") -and $envMap["LOW_RAM_MODE"] -match '^(?i:1|true|yes)$')
+    $rerankTest = if ($envMap.ContainsKey("RAG_RERANKING_MODEL")) { $envMap["RAG_RERANKING_MODEL"].Trim() } else { "BAAI/bge-reranker-v2-m3" }
+    if ($lowRamTest -or [string]::IsNullOrWhiteSpace($rerankTest)) {
+        Pass "RAG reranker skipped in low-RAM mode (RAG_RERANKING_MODEL empty)"
+    } else {
+        docker exec open-webui python3 -c "from pathlib import Path; assert any(Path('/app/backend/data/cache/embedding/models').glob('*bge-reranker-v2-m3*')) or any(Path('/app/backend/data/cache/huggingface/hub').glob('*bge-reranker-v2-m3*'))" *> $null
+        if ($LASTEXITCODE -eq 0) { Pass "RAG reranker cache (bge-reranker-v2-m3) present" } else { StrictCheck "RAG reranker cache not detected yet (run Start-AI-Stack.ps1 -BootstrapOnline)" }
+    }
 }
 
 if ($modules -contains "search") {

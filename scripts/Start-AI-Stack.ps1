@@ -282,10 +282,15 @@ if ($webuiReady) {
             if ($LASTEXITCODE -eq 0) { Write-Host "      [OK]   Cached Docling models" -ForegroundColor Green }
             else { Write-Host "      [WARN] docling-tools models download returned exit ${LASTEXITCODE}: $($docOut -join ' ')" -ForegroundColor Yellow }
 
-            Write-Host "      [BOOTSTRAP] Pre-caching BAAI/bge-reranker-v2-m3 into /app/backend/data/cache/embedding/models..." -ForegroundColor DarkCyan
-            $rrOut = docker exec -e HF_HUB_OFFLINE=0 -e TRANSFORMERS_OFFLINE=0 open-webui python3 -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-reranker-v2-m3', cache_dir='/app/backend/data/cache/embedding/models')" 2>&1
-            if ($LASTEXITCODE -eq 0) { Write-Host "      [OK]   Cached BAAI/bge-reranker-v2-m3" -ForegroundColor Green }
-            else { $bootstrapFailed = $true; Write-Host "      [ERROR] Failed to cache BAAI/bge-reranker-v2-m3 (exit $LASTEXITCODE): $($rrOut -join ' ')" -ForegroundColor Red }
+            $rerankModel = if ($envMap.ContainsKey("RAG_RERANKING_MODEL")) { $envMap["RAG_RERANKING_MODEL"].Trim() } else { "BAAI/bge-reranker-v2-m3" }
+            if ($lowRamMode -or [string]::IsNullOrWhiteSpace($rerankModel)) {
+                Write-Host "      [BOOTSTRAP] Skipping reranker download (LOW_RAM_MODE=$lowRamMode, RAG_RERANKING_MODEL='$rerankModel')." -ForegroundColor DarkGray
+            } else {
+                Write-Host "      [BOOTSTRAP] Pre-caching $rerankModel into /app/backend/data/cache/embedding/models..." -ForegroundColor DarkCyan
+                $rrOut = docker exec -e HF_HUB_OFFLINE=0 -e TRANSFORMERS_OFFLINE=0 open-webui python3 -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-reranker-v2-m3', cache_dir='/app/backend/data/cache/embedding/models')" 2>&1
+                if ($LASTEXITCODE -eq 0) { Write-Host "      [OK]   Cached $rerankModel" -ForegroundColor Green }
+                else { $bootstrapFailed = $true; Write-Host "      [ERROR] Failed to cache $rerankModel (exit $LASTEXITCODE): $($rrOut -join ' ')" -ForegroundColor Red }
+            }
         }
     }
     if ($effectiveLanHttps) {

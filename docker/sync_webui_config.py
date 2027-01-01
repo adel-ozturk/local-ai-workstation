@@ -207,6 +207,18 @@ async def sync(reset_managed: bool = False, state_path: Path | None = None) -> N
     pipelines = _parse_csv_env("COMFYUI_PIPELINES", DEFAULT_COMFYUI_PIPELINES) if media_enabled else []
     voice_languages = _parse_csv_env("VOICE_LANGUAGES", DEFAULT_VOICE_LANGUAGES)
     rag_embedding_model = os.environ.get("RAG_EMBEDDING_MODEL", "").strip() or "bge-m3:latest"
+    if "RAG_RERANKING_MODEL" in os.environ:
+        rag_reranking_model = os.environ["RAG_RERANKING_MODEL"].strip()
+    else:
+        rag_reranking_model = "BAAI/bge-reranker-v2-m3"
+    low_ram_mode = os.environ.get("LOW_RAM_MODE", "").strip().lower() in ("1", "true", "yes")
+    if low_ram_mode:
+        rag_reranking_model = ""
+    raw_hybrid = os.environ.get("ENABLE_RAG_HYBRID_SEARCH")
+    if raw_hybrid is not None:
+        rag_hybrid_enabled = raw_hybrid.strip().lower() in ("1", "true", "yes")
+    else:
+        rag_hybrid_enabled = bool(rag_reranking_model)
     voice_model_id = os.environ.get("VOICE_MODEL_ID", "gemma4-voice:e4b").strip()
     heavy_llm_presets = _parse_csv_env("HEAVY_LLM_PRESETS", DEFAULT_HEAVY_LLM_PRESETS)
 
@@ -541,9 +553,9 @@ async def sync(reset_managed: bool = False, state_path: Path | None = None) -> N
             "rag.embedding_engine": "ollama",
             "rag.embedding_model": rag_embedding_model,
             "rag.embedding_batch_size": 16,
-            "rag.enable_hybrid_search": True,
-            "rag.enable_hybrid_search_enriched_texts": True,
-            "rag.reranking_model": "BAAI/bge-reranker-v2-m3",
+            "rag.enable_hybrid_search": rag_hybrid_enabled,
+            "rag.enable_hybrid_search_enriched_texts": rag_hybrid_enabled,
+            "rag.reranking_model": rag_reranking_model,
             "rag.text_splitter": "character",
             "rag.enable_markdown_header_text_splitter": True,
             "rag.chunk_size": 1200,

@@ -837,4 +837,61 @@ function Stop-ComfyUiProcess {
     return @($pids)
 }
 
-Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Test-AdminExists, Resolve-EffectiveComposePlan, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess
+function Get-MemoryBudget {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Modules,
+
+        [int]$WslMemoryGb = 8,
+
+        [int]$SwapGb = 4,
+
+        [bool]$LowRamMode = $false
+    )
+    $caps = [ordered]@{
+        "open-webui" = $(if ($LowRamMode) { 1536 } else { 2816 })
+    }
+    if ($Modules -contains "rag") {
+        $caps["docling"] = $(if ($LowRamMode) { 1280 } else { 2048 })
+    }
+    if ($Modules -contains "search") {
+        $caps["searxng"] = 384
+    }
+    if ($Modules -contains "voice") {
+        $caps["speaches"] = $(if ($LowRamMode) { 768 } else { 1536 })
+        $caps["tts-router"] = $(if ($LowRamMode) { 512 } else { 896 })
+    }
+    if ($Modules -contains "sandbox") {
+        $caps["jupyter"] = $(if ($LowRamMode) { 512 } else { 1024 })
+        $caps["mcp-web"] = 192
+        $caps["mcp-workspace"] = 192
+    }
+    if ($Modules -contains "lan-https") {
+        $caps["caddy"] = 192
+    }
+
+    $sumMiB = 0
+    foreach ($v in $caps.Values) { $sumMiB += [int]$v }
+    $vmMiB = [math]::Max(1, $WslMemoryGb) * 1024
+    $swapMiB = [math]::Max(0, $SwapGb) * 1024
+    $vmPlusSwapMiB = $vmMiB + $swapMiB
+    $exceedsVm = ($sumMiB -gt $vmMiB)
+    $exceedsVmPlusSwap = ($sumMiB -gt $vmPlusSwapMiB)
+    $status = if ($exceedsVmPlusSwap) { "block" } elseif ($exceedsVm) { "warn" } else { "ok" }
+    $sumGiB = [math]::Round($sumMiB / 1024.0, 2)
+    $msg = "Sum of per-container memory limits: ${sumMiB} MiB (${sumGiB} GiB) vs WSL2 VM ${WslMemoryGb} GB + ${SwapGb} GB swap ($status)"
+
+    return [ordered]@{
+        enabled_containers   = $caps
+        sum_limits_mib       = $sumMiB
+        sum_limits_gib       = $sumGiB
+        wsl_memory_mib       = $vmMiB
+        wsl_swap_mib         = $swapMiB
+        exceeds_vm           = $exceedsVm
+        exceeds_vm_plus_swap = $exceedsVmPlusSwap
+        status               = $status
+        message              = $msg
+    }
+}
+
+Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Test-AdminExists, Resolve-EffectiveComposePlan, Get-MemoryBudget, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess

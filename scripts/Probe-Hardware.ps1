@@ -187,8 +187,11 @@ function Get-RecommendedTier {
         $recModules = @("core", "search")
     }
 
+    $tierStatus = if ($tier -eq "T3" -and $RamGiB -ge 30) { "tested" } else { "experimental" }
+
     return @{
         tier                         = $tier
+        tier_status                  = $tierStatus
         effective_vram_mib           = $effectiveVram
         recommended_modules          = $recModules
         blocked_modules              = $blocked

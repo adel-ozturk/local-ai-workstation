@@ -272,6 +272,14 @@ if ((-not $ForceIncompatible) -and $probeBlockedModules.Count -gt 0) {
     }
 }
 
+# Check WSL2 container memory budget against VM + swap
+$memBudget = Get-MemoryBudget -Modules $finalModules -WslMemoryGb $WslMemoryGb -SwapGb 4 -LowRamMode ([bool]$LowRamMode)
+if ($memBudget.exceeds_vm_plus_swap -and (-not $ForceIncompatible)) {
+    throw "Container memory limits ($($memBudget.sum_limits_mib) MiB) exceed WSL2 VM + swap ($($memBudget.wsl_memory_mib + $memBudget.wsl_swap_mib) MiB). Disable some modules, increase -WslMemoryGb, or pass -ForceIncompatible."
+} elseif ($memBudget.exceeds_vm) {
+    Write-Warning $memBudget.message
+}
+
 # Fail fast if LAN HTTPS is enabled without a valid LAN IP
 if ($lanEnabled -and [string]::IsNullOrWhiteSpace($LanIp)) {
     throw "lan-https module is enabled but no LAN IP was detected or provided. Pass -LanIp <your-lan-ip> -LanSubnet <cidr> or remove lan-https."
@@ -354,8 +362,8 @@ $envLines = @(
     "VOICE_MODEL_ID=$(if ($hasVoice) { $VoiceModelId } else { '' })",
     "TTS_FILTER_AVAILABLE_VOICES=$filterVoices",
     "RAG_EMBEDDING_MODEL=$(if ($hasRag) { $RagEmbedModel } else { '' })",
-    "ENABLE_RAG_HYBRID_SEARCH=$(if ($hasRag) { 'True' } else { 'False' })",
-    "RAG_RERANKING_MODEL=$(if ($hasRag) { 'BAAI/bge-reranker-v2-m3' } else { '' })",
+    "ENABLE_RAG_HYBRID_SEARCH=$(if ($hasRag -and (-not $LowRamMode)) { 'True' } else { 'False' })",
+    "RAG_RERANKING_MODEL=$(if ($hasRag -and (-not $LowRamMode)) { 'BAAI/bge-reranker-v2-m3' } else { '' })",
     "ENABLE_HEAVY_LLM=$(if ($hasHeavy) { 'True' } else { 'False' })",
     "CONTENT_EXTRACTION_ENGINE=$(if ($hasRag) { 'docling' } else { '' })",
     "RAG_EMBEDDING_ENGINE=$(if ($hasRag) { 'ollama' } else { '' })",

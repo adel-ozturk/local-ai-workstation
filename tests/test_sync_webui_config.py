@@ -504,3 +504,17 @@ def test_sync_wp6_respects_user_edits_providers_grants_and_locked_keys(sync_env,
     grant_cnt_reset = conn.execute("SELECT COUNT(*) FROM access_grant WHERE resource_id='qwen4-35b-a3b'").fetchone()[0]
     conn.close()
     assert grant_cnt_reset == 1
+
+
+def test_sync_wp9_low_ram_disables_reranker_and_respects_env(sync_env, monkeypatch: pytest.MonkeyPatch):
+    mod, store, _, _ = sync_env
+    monkeypatch.setenv("AI_STACK_MODULES", "core,rag")
+    monkeypatch.setenv("LOW_RAM_MODE", "true")
+    monkeypatch.setenv("RAG_RERANKING_MODEL", "")
+    monkeypatch.setenv("ENABLE_RAG_HYBRID_SEARCH", "False")
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: None)
+
+    asyncio.run(mod.sync())
+    assert store["rag.reranking_model"] == ""
+    assert store["rag.enable_hybrid_search"] is False
+    assert store["rag.enable_hybrid_search_enriched_texts"] is False

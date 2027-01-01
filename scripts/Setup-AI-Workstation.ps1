@@ -135,6 +135,13 @@ if ($Phase -eq "plan") {
     }
 
     $recMods = if ($probe.recommendation -and $probe.recommendation.recommended_modules) { @($probe.recommendation.recommended_modules) } else { @("core", "search") }
+    $wslMemPlan = if ($probe.recommendation -and $probe.recommendation.PSObject.Properties["wsl_memory_gb"] -and $probe.recommendation.wsl_memory_gb) { [int]$probe.recommendation.wsl_memory_gb } else { 8 }
+    $lowRamPlan = if ($probe.recommendation -and $probe.recommendation.PSObject.Properties["low_ram_mode"] -and $null -ne $probe.recommendation.low_ram_mode) { [bool]$probe.recommendation.low_ram_mode } else { $false }
+    $tierStatusPlan = if ($probe.recommendation -and $probe.recommendation.PSObject.Properties["tier_status"] -and $probe.recommendation.tier_status) { [string]$probe.recommendation.tier_status } elseif ($probe.recommendation.tier -eq "T3" -and $probe.ram -and $probe.ram.total_gib -ge 30) { "tested" } else { "experimental" }
+    $memBudgetPlan = Get-MemoryBudget -Modules $recMods -WslMemoryGb $wslMemPlan -SwapGb 4 -LowRamMode $lowRamPlan
+    if ($memBudgetPlan.exceeds_vm) {
+        $warnings.Add($memBudgetPlan.message)
+    }
     $portFlag = if ($suggestedPort -ne 3000) { " -WebUiPort $suggestedPort" } else { "" }
     $nextCmd = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase apply -RootDir `"$RootDir`" -Modules `"$($recMods -join ',')`"$portFlag -Approved"
 
@@ -145,6 +152,8 @@ if ($Phase -eq "plan") {
         probe_file     = $probePath
         install_state  = $existingState
         suggested_port = $suggestedPort
+        tier_status    = $tierStatusPlan
+        memory_budget  = $memBudgetPlan
         warnings       = $warnings.ToArray()
         probe          = $probe
         curated_models = $curated
@@ -157,7 +166,8 @@ if ($Phase -eq "plan") {
         $blockedNames = @(Get-BlockedModuleNames $probe.recommendation.blocked_modules)
         Write-Host "=== Local AI Workstation Plan (Read-Only) ===" -ForegroundColor Cyan
         Write-Host "RootDir:       $RootDir"
-        Write-Host "Tier:          $($probe.recommendation.tier) (Recommended modules: $($recMods -join ', '))" -ForegroundColor Green
+        Write-Host "Tier:          $($probe.recommendation.tier) ($tierStatusPlan) (Recommended modules: $($recMods -join ', '))" -ForegroundColor Green
+        Write-Host "Memory budget: $($memBudgetPlan.message)"
         Write-Host "Blocked mods:  $($blockedNames -join ', ')"
         Write-Host "Suggested port:$suggestedPort"
         if ($warnings.Count -gt 0) {
