@@ -33,7 +33,9 @@ param(
 
     [switch]$Json,
 
-    [switch]$IgnoreDiskCheck
+    [switch]$IgnoreDiskCheck,
+
+    [switch]$ReplaceMismatched
 )
 
 Set-StrictMode -Version Latest
@@ -112,6 +114,86 @@ function Resolve-ModelfilePath([string]$RelPath) {
     return ""
 }
 
+$manifestFile = Join-Path $RootDir "asset-manifest.json"
+
+function Get-AssetManifest {
+    param([string]$ManifestPath)
+    $map = @{}
+    if (-not [string]::IsNullOrWhiteSpace($ManifestPath) -and (Test-Path -LiteralPath $ManifestPath)) {
+        try {
+            $raw = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($raw -and $raw.PSObject.Properties["files"] -and $raw.files) {
+                foreach ($p in $raw.files.PSObject.Properties) {
+                    $map[$p.Name] = @{
+                        size_bytes = [long]$p.Value.size_bytes
+                        mtime_utc  = [string]$p.Value.mtime_utc
+                        sha256     = [string]$p.Value.sha256
+                    }
+                }
+            }
+        } catch {}
+    }
+    return $map
+}
+
+function Save-AssetManifest {
+    param(
+        [string]$ManifestPath,
+        [hashtable]$Manifest
+    )
+    if ([string]::IsNullOrWhiteSpace($ManifestPath)) { return }
+    $obj = [ordered]@{
+        schema_version = 1
+        updated_at     = (Get-Date -Format "o")
+        files          = $Manifest
+    }
+    Write-Utf8NoBomLf -Path $ManifestPath -Content (($obj | ConvertTo-Json -Depth 5) + "`n")
+}
+
+function Test-AssetFileIntegrity {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [long]$ExpectedSizeBytes = 0,
+
+        [string]$ExpectedSha256 = "",
+
+        [hashtable]$Manifest = $null
+    )
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return @{ Exists = $false; Valid = $false; Mismatched = $false; Cached = $false }
+    }
+    $item = Get-Item -LiteralPath $Path
+    $actualSize = [long]$item.Length
+    $mtimeUtc = $item.LastWriteTimeUtc.ToString("o")
+    $normPath = [System.IO.Path]::GetFullPath($Path)
+    $expHash = if ($ExpectedSha256) { $ExpectedSha256.Trim().ToLowerInvariant() } else { "" }
+
+    if ($ExpectedSizeBytes -gt 0 -and $actualSize -ne $ExpectedSizeBytes) {
+        return @{ Exists = $true; Valid = $false; Mismatched = $true; Cached = $false; ActualSize = $actualSize; ActualSha256 = "" }
+    }
+    if ($expHash) {
+        if ($null -ne $Manifest -and $Manifest.ContainsKey($normPath)) {
+            $rec = $Manifest[$normPath]
+            if ([long]$rec.size_bytes -eq $actualSize -and [string]$rec.mtime_utc -eq $mtimeUtc -and ([string]$rec.sha256).ToLowerInvariant() -eq $expHash) {
+                return @{ Exists = $true; Valid = $true; Mismatched = $false; Cached = $true; ActualSize = $actualSize; ActualSha256 = $expHash }
+            }
+        }
+        $actualHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -ne $expHash) {
+            return @{ Exists = $true; Valid = $false; Mismatched = $true; Cached = $false; ActualSize = $actualSize; ActualSha256 = $actualHash }
+        }
+        if ($null -ne $Manifest) {
+            $Manifest[$normPath] = @{ size_bytes = $actualSize; mtime_utc = $mtimeUtc; sha256 = $actualHash }
+        }
+        return @{ Exists = $true; Valid = $true; Mismatched = $false; Cached = $false; ActualSize = $actualSize; ActualSha256 = $actualHash }
+    }
+    return @{ Exists = $true; Valid = $true; Mismatched = $false; Cached = $false; ActualSize = $actualSize; ActualSha256 = "" }
+}
+
+$assetManifest = Get-AssetManifest -ManifestPath $manifestFile
+
 function Add-PlannedDownload {
     param(
         [Parameter(Mandatory = $true)]
@@ -122,18 +204,40 @@ function Add-PlannedDownload {
 
         [double]$SizeGb = 0.0,
 
-        [long]$ExpectedMinBytes = 1024
+        [long]$ExpectedMinBytes = 1024,
+
+        [long]$ExpectedSizeBytes = 0,
+
+        [string]$ExpectedSha256 = ""
     )
     $normKey = [System.IO.Path]::GetFullPath($DestPath)
     if (-not $plannedDownloadKeys.Add($normKey)) {
         return
     }
-    if ((Test-Path -LiteralPath $DestPath) -and ((Get-Item -LiteralPath $DestPath).Length -ge $ExpectedMinBytes)) {
-        if (-not $DryRun -and -not $Json) { Write-Host "[SKIP] Already present: $DestPath" -ForegroundColor DarkGray }
-        return
+    if (Test-Path -LiteralPath $DestPath) {
+        if ($ExpectedSha256 -or $ExpectedSizeBytes -gt 0) {
+            $chk = Test-AssetFileIntegrity -Path $DestPath -ExpectedSizeBytes $ExpectedSizeBytes -ExpectedSha256 $ExpectedSha256 -Manifest $assetManifest
+            if ($chk.Valid) {
+                if (-not $DryRun -and -not $Json) { Write-Host "[SKIP] Already verified: $DestPath" -ForegroundColor DarkGray }
+                return
+            }
+            if (-not $DryRun -and -not $ReplaceMismatched) {
+                throw "Existing file '$DestPath' failed integrity check (size=$($chk.ActualSize), expected_size=$ExpectedSizeBytes, sha256=$($chk.ActualSha256), expected_sha256=$ExpectedSha256). Pass -ReplaceMismatched to replace it."
+            }
+        } elseif ((Get-Item -LiteralPath $DestPath).Length -ge $ExpectedMinBytes) {
+            if (-not $DryRun -and -not $Json) { Write-Host "[SKIP] Already present: $DestPath" -ForegroundColor DarkGray }
+            return
+        }
     }
     $script:TotalDownloadGb += $SizeGb
-    $plannedDownloads.Add(@{ url = $Url; dest = $DestPath; size_gb = $SizeGb; min_bytes = $ExpectedMinBytes })
+    $plannedDownloads.Add(@{
+        url        = $Url
+        dest       = $DestPath
+        size_gb    = $SizeGb
+        min_bytes  = $ExpectedMinBytes
+        size_bytes = $ExpectedSizeBytes
+        sha256     = $ExpectedSha256
+    })
     if ($DryRun -and -not $Json) {
         Write-Host "[DRY-RUN] Download ($SizeGb GB) $Url -> $DestPath" -ForegroundColor DarkCyan
     }
@@ -164,30 +268,84 @@ function Invoke-ResumableDownload {
         [Parameter(Mandatory = $true)]
         [string]$DestPath,
 
-        [long]$ExpectedMinBytes = 1024
+        [long]$ExpectedMinBytes = 1024,
+
+        [long]$ExpectedSizeBytes = 0,
+
+        [string]$ExpectedSha256 = "",
+
+        [hashtable]$Manifest = $null,
+
+        [string]$ManifestPath = "",
+
+        [switch]$ReplaceMismatchedFile,
+
+        [scriptblock]$DownloaderScriptBlock = $null
     )
-    if ((Test-Path -LiteralPath $DestPath) -and ((Get-Item -LiteralPath $DestPath).Length -ge $ExpectedMinBytes)) {
-        return
+    if (Test-Path -LiteralPath $DestPath) {
+        if ($ExpectedSha256 -or $ExpectedSizeBytes -gt 0) {
+            $chk = Test-AssetFileIntegrity -Path $DestPath -ExpectedSizeBytes $ExpectedSizeBytes -ExpectedSha256 $ExpectedSha256 -Manifest $Manifest
+            if ($chk.Valid) {
+                if (-not $chk.Cached -and $ManifestPath) { Save-AssetManifest -ManifestPath $ManifestPath -Manifest $Manifest }
+                return
+            }
+            if (-not $ReplaceMismatchedFile) {
+                throw "Existing file '$DestPath' failed integrity check (size=$($chk.ActualSize), expected_size=$ExpectedSizeBytes). Pass -ReplaceMismatched to replace it."
+            }
+            Remove-Item -LiteralPath $DestPath -Force
+        } elseif ((Get-Item -LiteralPath $DestPath).Length -ge $ExpectedMinBytes) {
+            return
+        }
     }
     $parent = Split-Path -Parent $DestPath
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
     }
     $partPath = "$DestPath.part"
-    $curlArgs = @("-fL", "--retry", "3", "--retry-delay", "5", "-C", "-", "-o", $partPath, $Url)
-    Write-Host "[GET]  $Url -> $DestPath" -ForegroundColor Yellow
-    Invoke-CurlWithOptionalHfAuth -CurlArgs $curlArgs -Url $Url
-    if ($LASTEXITCODE -in @(22, 33) -and (Test-Path -LiteralPath $partPath)) {
-        Write-Host "[WARN] curl resume error (exit $LASTEXITCODE) on $partPath; deleting partial file and retrying fresh..." -ForegroundColor Yellow
-        Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
-        $freshArgs = @("-fL", "--retry", "3", "--retry-delay", "5", "-o", $partPath, $Url)
-        Invoke-CurlWithOptionalHfAuth -CurlArgs $freshArgs -Url $Url
-    }
-    if ($LASTEXITCODE -ne 0) {
-        throw "Download failed (curl exit $LASTEXITCODE) for $Url. If this is a gated HuggingFace repo, set HF_TOKEN and retry."
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $resume = ($attempt -eq 1)
+        if ($null -ne $DownloaderScriptBlock) {
+            & $DownloaderScriptBlock $Url $partPath $resume
+        } else {
+            $curlArgs = if ($resume) {
+                @("-fL", "--retry", "3", "--retry-delay", "5", "-C", "-", "-o", $partPath, $Url)
+            } else {
+                @("-fL", "--retry", "3", "--retry-delay", "5", "-o", $partPath, $Url)
+            }
+            Write-Host "[GET]  $Url -> $DestPath (attempt $attempt)" -ForegroundColor Yellow
+            Invoke-CurlWithOptionalHfAuth -CurlArgs $curlArgs -Url $Url
+            if ($resume -and $LASTEXITCODE -in @(22, 33) -and (Test-Path -LiteralPath $partPath)) {
+                Write-Host "[WARN] curl resume error (exit $LASTEXITCODE) on $partPath; deleting partial file and retrying fresh..." -ForegroundColor Yellow
+                Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+                $freshArgs = @("-fL", "--retry", "3", "--retry-delay", "5", "-o", $partPath, $Url)
+                Invoke-CurlWithOptionalHfAuth -CurlArgs $freshArgs -Url $Url
+            }
+            if ($LASTEXITCODE -ne 0) {
+                throw "Download failed (curl exit $LASTEXITCODE) for $Url. If this is a gated HuggingFace repo, set HF_TOKEN and retry."
+            }
+        }
+
+        if ($ExpectedSha256 -or $ExpectedSizeBytes -gt 0) {
+            $partChk = Test-AssetFileIntegrity -Path $partPath -ExpectedSizeBytes $ExpectedSizeBytes -ExpectedSha256 $ExpectedSha256
+            if ($partChk.Valid) {
+                break
+            }
+            Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+            if ($attempt -eq 1) {
+                Write-Host "[WARN] Checksum/size mismatch on $partPath; deleting and retrying once from scratch..." -ForegroundColor Yellow
+                continue
+            }
+            throw "Integrity verification failed after retry for $Url (expected size=$ExpectedSizeBytes sha256=$ExpectedSha256, got size=$($partChk.ActualSize) sha256=$($partChk.ActualSha256))."
+        } else {
+            break
+        }
     }
     Move-Item -LiteralPath $partPath -Destination $DestPath -Force
-    Write-Host "[OK]   Saved $DestPath" -ForegroundColor Green
+    if ($null -ne $Manifest) {
+        [void](Test-AssetFileIntegrity -Path $DestPath -ExpectedSizeBytes $ExpectedSizeBytes -ExpectedSha256 $ExpectedSha256 -Manifest $Manifest)
+        if ($ManifestPath) { Save-AssetManifest -ManifestPath $ManifestPath -Manifest $Manifest }
+    }
+    Write-Host "[OK]   Verified & saved $DestPath" -ForegroundColor Green
 }
 
 if (-not $Json) {
@@ -243,14 +401,22 @@ $piperDir = Join-Path $paths.DockerDir "tts-router\models"
 if ($Modules -contains "voice") {
     foreach ($voiceEntry in $catalog.piper_voices) {
         if ($VoiceLanguages -notcontains $voiceEntry.lang) { continue }
-        if ($voiceEntry.source -eq "manual_or_community" -or [string]::IsNullOrWhiteSpace($voiceEntry.onnx_url)) {
+        $onnxObj = if ($voiceEntry.PSObject.Properties["onnx"] -and $voiceEntry.onnx) { $voiceEntry.onnx } else { $null }
+        $jsonObj = if ($voiceEntry.PSObject.Properties["json"] -and $voiceEntry.json) { $voiceEntry.json } else { $null }
+        $onnxUrl = if ($onnxObj) { [string]$onnxObj.url } elseif ($voiceEntry.PSObject.Properties["onnx_url"]) { [string]$voiceEntry.onnx_url } else { "" }
+        if ($voiceEntry.source -eq "manual_or_community" -or [string]::IsNullOrWhiteSpace($onnxUrl)) {
             if (-not $Json) { Write-Host "[NOTE] Optional voice $($voiceEntry.id) has no direct upstream URL; skipping (fallback active)." -ForegroundColor DarkGray }
             continue
         }
         $sz = if ($voiceEntry.size_gb) { [double]$voiceEntry.size_gb } else { 0.08 }
-        Add-PlannedDownload -Url $voiceEntry.onnx_url -DestPath (Join-Path $piperDir $voiceEntry.file) -SizeGb $sz -ExpectedMinBytes 1000000
-        if ($voiceEntry.json_url) {
-            Add-PlannedDownload -Url $voiceEntry.json_url -DestPath (Join-Path $piperDir "$($voiceEntry.file).json") -SizeGb 0.0 -ExpectedMinBytes 100
+        $onnxSize = if ($onnxObj -and $onnxObj.size_bytes) { [long]$onnxObj.size_bytes } else { 0 }
+        $onnxSha = if ($onnxObj -and $onnxObj.sha256) { [string]$onnxObj.sha256 } else { "" }
+        Add-PlannedDownload -Url $onnxUrl -DestPath (Join-Path $piperDir $voiceEntry.file) -SizeGb $sz -ExpectedMinBytes 1000000 -ExpectedSizeBytes $onnxSize -ExpectedSha256 $onnxSha
+        $jsonUrl = if ($jsonObj) { [string]$jsonObj.url } elseif ($voiceEntry.PSObject.Properties["json_url"]) { [string]$voiceEntry.json_url } else { "" }
+        if ($jsonUrl) {
+            $jsonSize = if ($jsonObj -and $jsonObj.size_bytes) { [long]$jsonObj.size_bytes } else { 0 }
+            $jsonSha = if ($jsonObj -and $jsonObj.sha256) { [string]$jsonObj.sha256 } else { "" }
+            Add-PlannedDownload -Url $jsonUrl -DestPath (Join-Path $piperDir "$($voiceEntry.file).json") -SizeGb 0.0 -ExpectedMinBytes 100 -ExpectedSizeBytes $jsonSize -ExpectedSha256 $jsonSha
         }
         if ($voiceEntry.PSObject.Properties["builtin_in_router"] -and (-not [bool]$voiceEntry.builtin_in_router)) {
             $extraVoicesEntries[[string]$voiceEntry.id] = [ordered]@{
@@ -272,12 +438,18 @@ if ($Modules -contains "heavy-llm" -and $catalog.heavy_llm) {
     $cudaPkg = if ($CudaVersion -ge 13.5) { $catalog.heavy_llm.cuda_13_5 } else { $catalog.heavy_llm.cuda_12_4 }
     if (-not (Test-Path -LiteralPath $llamaExe)) {
         $needsLlamaExtract = $true
-        Add-PlannedDownload -Url $cudaPkg.bin_url -DestPath $binZip -SizeGb ([double]$cudaPkg.size_gb) -ExpectedMinBytes 1000000
-        Add-PlannedDownload -Url $cudaPkg.cudart_url -DestPath $rtZip -SizeGb 0.1 -ExpectedMinBytes 1000000
+        $binObj = if ($cudaPkg.PSObject.Properties["bin"] -and $cudaPkg.bin) { $cudaPkg.bin } else { $null }
+        $rtObj = if ($cudaPkg.PSObject.Properties["cudart"] -and $cudaPkg.cudart) { $cudaPkg.cudart } else { $null }
+        $binUrl = if ($binObj) { [string]$binObj.url } else { [string]$cudaPkg.bin_url }
+        $rtUrl = if ($rtObj) { [string]$rtObj.url } else { [string]$cudaPkg.cudart_url }
+        Add-PlannedDownload -Url $binUrl -DestPath $binZip -SizeGb ([double]$cudaPkg.size_gb) -ExpectedMinBytes 1000000 -ExpectedSizeBytes $(if ($binObj) { [long]$binObj.size_bytes } else { 0 }) -ExpectedSha256 $(if ($binObj) { [string]$binObj.sha256 } else { "" })
+        Add-PlannedDownload -Url $rtUrl -DestPath $rtZip -SizeGb 0.1 -ExpectedMinBytes 1000000 -ExpectedSizeBytes $(if ($rtObj) { [long]$rtObj.size_bytes } else { 0 }) -ExpectedSha256 $(if ($rtObj) { [string]$rtObj.sha256 } else { "" })
     }
     foreach ($asset in $catalog.heavy_llm.qwen4_35b_a3b) {
         $dest = Join-Path $RootDir $asset.rel_path
-        Add-PlannedDownload -Url $asset.url -DestPath $dest -SizeGb ([double]$asset.size_gb) -ExpectedMinBytes 1000000
+        $aSize = if ($asset.PSObject.Properties["size_bytes"] -and $asset.size_bytes) { [long]$asset.size_bytes } else { 0 }
+        $aSha = if ($asset.PSObject.Properties["sha256"] -and $asset.sha256) { [string]$asset.sha256 } else { "" }
+        Add-PlannedDownload -Url $asset.url -DestPath $dest -SizeGb ([double]$asset.size_gb) -ExpectedMinBytes 1000000 -ExpectedSizeBytes $aSize -ExpectedSha256 $aSha
     }
 }
 
@@ -305,7 +477,9 @@ if ($Modules -contains "media") {
         foreach ($asset in $pipeCfg.assets) {
             $dest = Join-Path (Join-Path $comfyDir "models") $asset.rel_path
             $minBytes = if ($asset.rel_path -like "*.json") { 50 } else { 1000000 }
-            Add-PlannedDownload -Url $asset.url -DestPath $dest -SizeGb ([double]$asset.size_gb) -ExpectedMinBytes $minBytes
+            $aSize = if ($asset.PSObject.Properties["size_bytes"] -and $asset.size_bytes) { [long]$asset.size_bytes } else { 0 }
+            $aSha = if ($asset.PSObject.Properties["sha256"] -and $asset.sha256) { [string]$asset.sha256 } else { "" }
+            Add-PlannedDownload -Url $asset.url -DestPath $dest -SizeGb ([double]$asset.size_gb) -ExpectedMinBytes $minBytes -ExpectedSizeBytes $aSize -ExpectedSha256 $aSha
         }
     }
 }
@@ -374,9 +548,17 @@ if (-not $DryRun) {
         }
     }
 
-    # Download all deduplicated missing files
+    # Download all deduplicated missing files with size & SHA-256 verification
     foreach ($dl in $plannedDownloads) {
-        Invoke-ResumableDownload -Url $dl.url -DestPath $dl.dest -ExpectedMinBytes ([long]$dl.min_bytes)
+        Invoke-ResumableDownload `
+            -Url $dl.url `
+            -DestPath $dl.dest `
+            -ExpectedMinBytes ([long]$dl.min_bytes) `
+            -ExpectedSizeBytes ([long]$dl.size_bytes) `
+            -ExpectedSha256 ([string]$dl.sha256) `
+            -Manifest $assetManifest `
+            -ManifestPath $manifestFile `
+            -ReplaceMismatchedFile:$ReplaceMismatched
     }
 
     # Register extra Piper voices in voices.json

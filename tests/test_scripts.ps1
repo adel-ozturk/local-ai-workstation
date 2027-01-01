@@ -537,6 +537,98 @@ try {
     Remove-Item -LiteralPath $wp2Dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# 14. WP5: Verified downloads (good hash, bad hash, truncated, resumed, mismatched legacy)
+if (Test-Path -LiteralPath $installAssetsPath) {
+    $tokens = $null; $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($installAssetsPath, [ref]$tokens, [ref]$parseErrors)
+    foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+        if ($fn.Name -in @("Get-AssetManifest", "Save-AssetManifest", "Test-AssetFileIntegrity", "Invoke-ResumableDownload")) {
+            Invoke-Expression $fn.Extent.Text
+        }
+    }
+    $wp5Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("ai_wp5_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $wp5Dir -Force | Out-Null
+    try {
+        $payload = [System.Text.Encoding]::UTF8.GetBytes("verified-model-payload-1234567890")
+        $shaAlg = [System.Security.Cryptography.SHA256]::Create()
+        $goodSha = ([BitConverter]::ToString($shaAlg.ComputeHash($payload)) -replace '-', '').ToLowerInvariant()
+        $shaAlg.Dispose()
+        $goodSize = [long]$payload.Length
+        $manPath = Join-Path $wp5Dir "asset-manifest.json"
+        $man = @{}
+
+        # Good hash
+        $goodDest = Join-Path $wp5Dir "good.bin"
+        Invoke-ResumableDownload -Url "https://example.invalid/good.bin" -DestPath $goodDest -ExpectedSizeBytes $goodSize -ExpectedSha256 $goodSha -Manifest $man -ManifestPath $manPath -DownloaderScriptBlock {
+            param($u, $part, $res)
+            [System.IO.File]::WriteAllBytes($part, $payload)
+        }
+        Assert-True ((Test-Path -LiteralPath $goodDest) -and (Test-Path -LiteralPath $manPath)) "WP5: good hash saves file and records asset-manifest.json"
+
+        # Bad hash fails after 1 retry and leaves no dest or .part
+        $badDest = Join-Path $wp5Dir "bad.bin"
+        $badAttempts = 0
+        $badFailed = $false
+        try {
+            Invoke-ResumableDownload -Url "https://example.invalid/bad.bin" -DestPath $badDest -ExpectedSizeBytes $goodSize -ExpectedSha256 $goodSha -DownloaderScriptBlock {
+                param($u, $part, $res)
+                $script:badAttempts++
+                [System.IO.File]::WriteAllBytes($part, [System.Text.Encoding]::UTF8.GetBytes("corrupted-payload-123456789012345"))
+            }
+        } catch {
+            $badFailed = $true
+        }
+        Assert-True ($badFailed -and $badAttempts -eq 2 -and (-not (Test-Path -LiteralPath $badDest)) -and (-not (Test-Path -LiteralPath "$badDest.part"))) "WP5: bad hash retries once, fails, and deletes .part"
+
+        # Truncated file rejected
+        $truncDest = Join-Path $wp5Dir "trunc.bin"
+        $truncFailed = $false
+        try {
+            Invoke-ResumableDownload -Url "https://example.invalid/trunc.bin" -DestPath $truncDest -ExpectedSizeBytes $goodSize -ExpectedSha256 $goodSha -DownloaderScriptBlock {
+                param($u, $part, $res)
+                [System.IO.File]::WriteAllBytes($part, [System.Text.Encoding]::UTF8.GetBytes("short"))
+            }
+        } catch {
+            $truncFailed = $true
+        }
+        Assert-True $truncFailed "WP5: truncated download is rejected"
+
+        # Resumed .part file succeeds on first attempt when completed
+        $resDest = Join-Path $wp5Dir "resumed.bin"
+        [System.IO.File]::WriteAllBytes("$resDest.part", $payload[0..9])
+        Invoke-ResumableDownload -Url "https://example.invalid/resumed.bin" -DestPath $resDest -ExpectedSizeBytes $goodSize -ExpectedSha256 $goodSha -DownloaderScriptBlock {
+            param($u, $part, $res)
+            $existing = [System.IO.File]::ReadAllBytes($part)
+            $full = New-Object byte[] ($existing.Length + ($payload.Length - $existing.Length))
+            [Array]::Copy($existing, 0, $full, 0, $existing.Length)
+            [Array]::Copy($payload, $existing.Length, $full, $existing.Length, $payload.Length - $existing.Length)
+            [System.IO.File]::WriteAllBytes($part, $full)
+        }
+        Assert-True (Test-Path -LiteralPath $resDest) "WP5: resumed .part file verifies and renames cleanly"
+
+        # Mismatched legacy file blocked without -ReplaceMismatchedFile, replaced with it
+        $legDest = Join-Path $wp5Dir "legacy.bin"
+        [System.IO.File]::WriteAllBytes($legDest, [System.Text.Encoding]::UTF8.GetBytes("old-legacy-bytes"))
+        $legBlocked = $false
+        try {
+            Invoke-ResumableDownload -Url "https://example.invalid/legacy.bin" -DestPath $legDest -ExpectedSizeBytes $goodSize -ExpectedSha256 $goodSha -DownloaderScriptBlock {
+                param($u, $part, $res)
+                [System.IO.File]::WriteAllBytes($part, $payload)
+            }
+        } catch {
+            $legBlocked = ($_.Exception.Message -like "*ReplaceMismatched*")
+        }
+        Assert-True $legBlocked "WP5: mismatched legacy file stops without -ReplaceMismatched"
+        Invoke-ResumableDownload -Url "https://example.invalid/legacy.bin" -DestPath $legDest -ExpectedSizeBytes $goodSize -ExpectedSha256 $goodSha -ReplaceMismatchedFile -DownloaderScriptBlock {
+            param($u, $part, $res)
+            [System.IO.File]::WriteAllBytes($part, $payload)
+        }
+        Assert-True ((Get-FileHash -LiteralPath $legDest -Algorithm SHA256).Hash.ToLowerInvariant() -eq $goodSha) "WP5: mismatched legacy file replaced when -ReplaceMismatched is set"
+    } finally {
+        Remove-Item -LiteralPath $wp5Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1

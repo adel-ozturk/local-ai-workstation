@@ -1,16 +1,21 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "ollama": {
     "models": [
       {
         "tag": "llama3.2:3b",
         "name": "Llama 3.2 3B",
         "family": "llama",
-        "roles": ["fast", "general"],
+        "roles": [
+          "fast",
+          "general"
+        ],
         "size_gb": 1.88,
         "min_vram_gb": 0,
         "min_ram_gb": 8,
-        "capabilities": ["tools"],
+        "capabilities": [
+          "tools"
+        ],
         "recommended_ctx": 8192,
         "license": "Llama-3.2",
         "why": "Lightest general-purpose chat model; runs cleanly on CPU-only or 4-6 GB GPUs."
@@ -19,11 +24,16 @@
         "tag": "phi4-mini:3.8b",
         "name": "Phi-4 Mini 3.8B",
         "family": "phi4",
-        "roles": ["fast", "reasoning"],
+        "roles": [
+          "fast",
+          "reasoning"
+        ],
         "size_gb": 2.32,
         "min_vram_gb": 0,
         "min_ram_gb": 8,
-        "capabilities": ["tools"],
+        "capabilities": [
+          "tools"
+        ],
         "recommended_ctx": 8192,
         "license": "MIT",
         "why": "Compact MIT-licensed model strong on structured logic and math for low-spec PCs."
@@ -32,11 +42,19 @@
         "tag": "qwen3:4b",
         "name": "Qwen 3 4B",
         "family": "qwen3",
-        "roles": ["fast", "reasoning", "general"],
+        "roles": [
+          "fast",
+          "reasoning",
+          "general"
+        ],
         "size_gb": 2.33,
         "min_vram_gb": 0,
         "min_ram_gb": 8,
-        "capabilities": ["tools", "thinking", "multilingual"],
+        "capabilities": [
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 8192,
         "license": "Apache-2.0",
         "why": "Strong all-rounder for CPU-only and 6 GB GPUs with toggleable thinking and tool calling."
@@ -45,11 +63,19 @@
         "tag": "qwen3.5:2b",
         "name": "Qwen 3.5 2B",
         "family": "qwen3.5",
-        "roles": ["fast", "vision"],
+        "roles": [
+          "fast",
+          "vision"
+        ],
         "size_gb": 2.5,
         "min_vram_gb": 0,
         "min_ram_gb": 8,
-        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "capabilities": [
+          "vision",
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 8192,
         "license": "Apache-2.0",
         "why": "Ultra-light multimodal vision + tool model for CPU-only or 6 GB GPUs."
@@ -58,11 +84,20 @@
         "tag": "qwen3.5:4b",
         "name": "Qwen 3.5 4B",
         "family": "qwen3.5",
-        "roles": ["general", "vision", "fast"],
+        "roles": [
+          "general",
+          "vision",
+          "fast"
+        ],
         "size_gb": 3.1,
         "min_vram_gb": 6,
         "min_ram_gb": 8,
-        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "capabilities": [
+          "vision",
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 16384,
         "license": "Apache-2.0",
         "why": "Best spacious multimodal model for 6-8 GB GPUs; leaves generous headroom for bge-m3."
@@ -71,11 +106,21 @@
         "tag": "gemma4:e2b",
         "name": "Gemma 4 E2B",
         "family": "gemma4",
-        "roles": ["general", "vision", "voice"],
+        "roles": [
+          "general",
+          "vision",
+          "voice"
+        ],
         "size_gb": 4.27,
         "min_vram_gb": 6,
         "min_ram_gb": 12,
-        "capabilities": ["vision", "audio", "tools", "thinking", "multilingual"],
+        "capabilities": [
+          "vision",
+          "audio",
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 8192,
         "license": "Gemma",
         "why": "Compact multimodal Gemma 4 with native vision, audio, and tool support for 6 GB GPUs."
@@ -84,11 +129,15 @@
         "tag": "qwen2.5-coder:7b",
         "name": "Qwen 2.5 Coder 7B",
         "family": "qwen2.5-coder",
-        "roles": ["coding"],
+        "roles": [
+          "coding"
+        ],
         "size_gb": 4.36,
         "min_vram_gb": 8,
         "min_ram_gb": 16,
-        "capabilities": ["tools"],
+        "capabilities": [
+          "tools"
+        ],
         "recommended_ctx": 16384,
         "license": "Apache-2.0",
         "why": "Fast, battle-tested coding specialist that fits 8 GB VRAM with 16k context + RAG."
@@ -97,11 +146,16 @@
         "tag": "llama3.1:8b",
         "name": "Llama 3.1 8B",
         "family": "llama",
-        "roles": ["general", "writing"],
+        "roles": [
+          "general",
+          "writing"
+        ],
         "size_gb": 4.58,
         "min_vram_gb": 8,
         "min_ram_gb": 16,
-        "capabilities": ["tools"],
+        "capabilities": [
+          "tools"
+        ],
         "recommended_ctx": 16384,
         "license": "Llama-3.1",
         "why": "Reliable classic 8B general chat and writing model with solid tool calling."
@@ -110,24 +164,35 @@
         "tag": "deepseek-r1:8b",
         "name": "DeepSeek-R1 8B",
         "family": "deepseek-r1",
-        "roles": ["reasoning"],
+        "roles": [
+          "reasoning"
+        ],
         "size_gb": 4.87,
         "min_vram_gb": 8,
         "min_ram_gb": 16,
-        "capabilities": ["thinking"],
+        "capabilities": [
+          "thinking"
+        ],
         "recommended_ctx": 16384,
         "license": "MIT",
-        "why": "Dedicated chain-of-thought reasoning for 8 GB GPUs. No native tool calling — pair with a tool-capable primary."
+        "why": "Dedicated chain-of-thought reasoning for 8 GB GPUs. No native tool calling \u2014 pair with a tool-capable primary."
       },
       {
         "tag": "qwen3:8b",
         "name": "Qwen 3 8B",
         "family": "qwen3",
-        "roles": ["general", "reasoning"],
+        "roles": [
+          "general",
+          "reasoning"
+        ],
         "size_gb": 4.87,
         "min_vram_gb": 8,
         "min_ram_gb": 16,
-        "capabilities": ["tools", "thinking", "multilingual"],
+        "capabilities": [
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 16384,
         "license": "Apache-2.0",
         "why": "Strong 8 GB reasoning + general chat model that keeps tool calling enabled."
@@ -136,11 +201,21 @@
         "tag": "qwen3.5:9b",
         "name": "Qwen 3.5 9B",
         "family": "qwen3.5",
-        "roles": ["general", "vision", "long_context", "coding"],
+        "roles": [
+          "general",
+          "vision",
+          "long_context",
+          "coding"
+        ],
         "size_gb": 6.1,
         "min_vram_gb": 8,
         "min_ram_gb": 16,
-        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "capabilities": [
+          "vision",
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 16384,
         "license": "Apache-2.0",
         "why": "Verified 64k long-context workhorse on 12 GB (72.2 tok/s); fits 8 GB at 8k-16k context."
@@ -149,11 +224,21 @@
         "tag": "gemma4:e4b",
         "name": "Gemma 4 E4B",
         "family": "gemma4",
-        "roles": ["general", "vision", "voice"],
+        "roles": [
+          "general",
+          "vision",
+          "voice"
+        ],
         "size_gb": 6.13,
         "min_vram_gb": 8,
         "min_ram_gb": 16,
-        "capabilities": ["vision", "audio", "tools", "thinking", "multilingual"],
+        "capabilities": [
+          "vision",
+          "audio",
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 16384,
         "license": "Gemma",
         "why": "Verified fast live-voice and 8 GB daily driver (vision + audio + tools, 90-120 tok/s)."
@@ -162,11 +247,17 @@
         "tag": "mistral-nemo:12b",
         "name": "Mistral Nemo 12B",
         "family": "mistral",
-        "roles": ["general", "writing"],
+        "roles": [
+          "general",
+          "writing"
+        ],
         "size_gb": 6.59,
         "min_vram_gb": 12,
         "min_ram_gb": 16,
-        "capabilities": ["tools", "multilingual"],
+        "capabilities": [
+          "tools",
+          "multilingual"
+        ],
         "recommended_ctx": 16384,
         "license": "Apache-2.0",
         "why": "Natural prose and multilingual writing alternative for 12 GB GPUs."
@@ -175,11 +266,19 @@
         "tag": "gemma4:12b",
         "name": "Gemma 4 12B",
         "family": "gemma4",
-        "roles": ["general", "vision"],
+        "roles": [
+          "general",
+          "vision"
+        ],
         "size_gb": 7.47,
         "min_vram_gb": 12,
         "min_ram_gb": 16,
-        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "capabilities": [
+          "vision",
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 16384,
         "license": "Gemma",
         "why": "Verified 12 GB daily driver: 100% GPU with bge-m3 at 16k context (85.7 tok/s)."
@@ -188,11 +287,15 @@
         "tag": "qwen2.5-coder:14b",
         "name": "Qwen 2.5 Coder 14B",
         "family": "qwen2.5-coder",
-        "roles": ["coding"],
+        "roles": [
+          "coding"
+        ],
         "size_gb": 8.37,
         "min_vram_gb": 12,
         "min_ram_gb": 16,
-        "capabilities": ["tools"],
+        "capabilities": [
+          "tools"
+        ],
         "recommended_ctx": 16384,
         "license": "Apache-2.0",
         "why": "Top dense coding model for 12-16 GB GPUs with clean multi-file debugging."
@@ -201,20 +304,27 @@
         "tag": "deepseek-r1:14b",
         "name": "DeepSeek-R1 14B",
         "family": "deepseek-r1",
-        "roles": ["reasoning"],
+        "roles": [
+          "reasoning"
+        ],
         "size_gb": 8.37,
         "min_vram_gb": 12,
         "min_ram_gb": 16,
-        "capabilities": ["thinking"],
+        "capabilities": [
+          "thinking"
+        ],
         "recommended_ctx": 16384,
         "license": "MIT",
-        "why": "Strong 12-16 GB math and logic specialist. No native tool calling — pair with a tool-capable primary."
+        "why": "Strong 12-16 GB math and logic specialist. No native tool calling \u2014 pair with a tool-capable primary."
       },
       {
         "tag": "phi4:14b",
         "name": "Phi-4 14B",
         "family": "phi4",
-        "roles": ["reasoning", "writing"],
+        "roles": [
+          "reasoning",
+          "writing"
+        ],
         "size_gb": 8.43,
         "min_vram_gb": 12,
         "min_ram_gb": 16,
@@ -227,11 +337,18 @@
         "tag": "qwen3:14b",
         "name": "Qwen 3 14B",
         "family": "qwen3",
-        "roles": ["general", "reasoning"],
+        "roles": [
+          "general",
+          "reasoning"
+        ],
         "size_gb": 8.64,
         "min_vram_gb": 12,
         "min_ram_gb": 16,
-        "capabilities": ["tools", "thinking", "multilingual"],
+        "capabilities": [
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 16384,
         "license": "Apache-2.0",
         "why": "High-accuracy 12-16 GB reasoning model that retains full tool calling."
@@ -240,11 +357,18 @@
         "tag": "gpt-oss:20b",
         "name": "GPT-OSS 20B (MXFP4 MoE)",
         "family": "gpt-oss",
-        "roles": ["general", "reasoning", "coding"],
+        "roles": [
+          "general",
+          "reasoning",
+          "coding"
+        ],
         "size_gb": 12.85,
         "min_vram_gb": 16,
         "min_ram_gb": 24,
-        "capabilities": ["tools", "thinking"],
+        "capabilities": [
+          "tools",
+          "thinking"
+        ],
         "recommended_ctx": 32768,
         "license": "Apache-2.0",
         "why": "OpenAI Apache-2.0 MoE with adjustable reasoning effort and strong agentic tool use; fits 16 GB VRAM."
@@ -253,11 +377,15 @@
         "tag": "devstral:24b",
         "name": "Devstral 24B",
         "family": "devstral",
-        "roles": ["coding"],
+        "roles": [
+          "coding"
+        ],
         "size_gb": 13.35,
         "min_vram_gb": 16,
         "min_ram_gb": 24,
-        "capabilities": ["tools"],
+        "capabilities": [
+          "tools"
+        ],
         "recommended_ctx": 16384,
         "license": "Apache-2.0",
         "why": "Mistral/All Hands agentic SWE-bench coding model; fits 16 GB VRAM at 8k-16k context."
@@ -266,11 +394,15 @@
         "tag": "devstral-small-2:24b",
         "name": "Devstral Small 2 (24B)",
         "family": "devstral",
-        "roles": ["coding"],
+        "roles": [
+          "coding"
+        ],
         "size_gb": 14.14,
         "min_vram_gb": 24,
         "min_ram_gb": 32,
-        "capabilities": ["tools"],
+        "capabilities": [
+          "tools"
+        ],
         "recommended_ctx": 32768,
         "license": "Apache-2.0",
         "why": "Updated 24B agentic software engineering specialist with 128k context for 24 GB+ GPUs."
@@ -279,11 +411,20 @@
         "tag": "qwen3.5:27b",
         "name": "Qwen 3.5 27B",
         "family": "qwen3.5",
-        "roles": ["general", "vision", "reasoning"],
+        "roles": [
+          "general",
+          "vision",
+          "reasoning"
+        ],
         "size_gb": 16.28,
         "min_vram_gb": 24,
         "min_ram_gb": 32,
-        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "capabilities": [
+          "vision",
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 32768,
         "license": "Apache-2.0",
         "why": "Frontier-class 24 GB multimodal reasoning and vision model."
@@ -292,11 +433,15 @@
         "tag": "qwen3-coder:30b",
         "name": "Qwen 3 Coder 30B (MoE)",
         "family": "qwen3-coder",
-        "roles": ["coding"],
+        "roles": [
+          "coding"
+        ],
         "size_gb": 17.28,
         "min_vram_gb": 24,
         "min_ram_gb": 32,
-        "capabilities": ["tools"],
+        "capabilities": [
+          "tools"
+        ],
         "recommended_ctx": 32768,
         "license": "Apache-2.0",
         "why": "Fast MoE coding flagship for 24 GB+ GPUs with high decode speed and long context."
@@ -305,11 +450,19 @@
         "tag": "qwen3:30b",
         "name": "Qwen 3 30B (MoE)",
         "family": "qwen3",
-        "roles": ["general", "reasoning", "fast"],
+        "roles": [
+          "general",
+          "reasoning",
+          "fast"
+        ],
         "size_gb": 17.28,
         "min_vram_gb": 24,
         "min_ram_gb": 32,
-        "capabilities": ["tools", "thinking", "multilingual"],
+        "capabilities": [
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 32768,
         "license": "Apache-2.0",
         "why": "Very fast 30B MoE general + reasoning model for 24 GB+ GPUs."
@@ -318,11 +471,19 @@
         "tag": "gemma4:26b",
         "name": "Gemma 4 26B",
         "family": "gemma4",
-        "roles": ["general", "vision"],
+        "roles": [
+          "general",
+          "vision"
+        ],
         "size_gb": 17.44,
         "min_vram_gb": 24,
         "min_ram_gb": 32,
-        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "capabilities": [
+          "vision",
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 32768,
         "license": "Gemma",
         "why": "Balanced 24 GB multimodal daily driver with full GPU residency."
@@ -331,11 +492,15 @@
         "tag": "qwen2.5-coder:32b",
         "name": "Qwen 2.5 Coder 32B",
         "family": "qwen2.5-coder",
-        "roles": ["coding"],
+        "roles": [
+          "coding"
+        ],
         "size_gb": 18.49,
         "min_vram_gb": 24,
         "min_ram_gb": 32,
-        "capabilities": ["tools"],
+        "capabilities": [
+          "tools"
+        ],
         "recommended_ctx": 32768,
         "license": "Apache-2.0",
         "why": "Dense 32B coding powerhouse for 24 GB+ GPUs."
@@ -344,11 +509,15 @@
         "tag": "deepseek-r1:32b",
         "name": "DeepSeek-R1 32B",
         "family": "deepseek-r1",
-        "roles": ["reasoning"],
+        "roles": [
+          "reasoning"
+        ],
         "size_gb": 18.49,
         "min_vram_gb": 24,
         "min_ram_gb": 32,
-        "capabilities": ["thinking"],
+        "capabilities": [
+          "thinking"
+        ],
         "recommended_ctx": 32768,
         "license": "MIT",
         "why": "Deep chain-of-thought reasoning for 24 GB+ GPUs. No native tool calling."
@@ -357,11 +526,20 @@
         "tag": "gemma4:31b",
         "name": "Gemma 4 31B",
         "family": "gemma4",
-        "roles": ["general", "vision", "reasoning"],
+        "roles": [
+          "general",
+          "vision",
+          "reasoning"
+        ],
         "size_gb": 18.99,
         "min_vram_gb": 24,
         "min_ram_gb": 32,
-        "capabilities": ["vision", "tools", "thinking", "multilingual"],
+        "capabilities": [
+          "vision",
+          "tools",
+          "thinking",
+          "multilingual"
+        ],
         "recommended_ctx": 32768,
         "license": "Gemma",
         "why": "Dense Gemma 4 flagship for 24 GB+ GPUs when maximum quality matters over context headroom."
@@ -416,87 +594,203 @@
     ],
     "tiers": {
       "T0": {
-        "chat": ["qwen3:4b"],
+        "chat": [
+          "qwen3:4b"
+        ],
         "embed": "nomic-embed-text:latest",
         "voice_base": "",
         "voice_modelfile": "",
         "long_context_modelfile": "",
         "role_picks": {
-          "general": ["qwen3:4b", "llama3.2:3b"],
-          "coding": ["qwen3:4b", "phi4-mini:3.8b"],
-          "reasoning": ["qwen3:4b", "phi4-mini:3.8b"],
-          "fast": ["llama3.2:3b", "qwen3.5:2b"],
-          "vision": ["qwen3.5:2b"]
+          "general": [
+            "qwen3:4b",
+            "llama3.2:3b"
+          ],
+          "coding": [
+            "qwen3:4b",
+            "phi4-mini:3.8b"
+          ],
+          "reasoning": [
+            "qwen3:4b",
+            "phi4-mini:3.8b"
+          ],
+          "fast": [
+            "llama3.2:3b",
+            "qwen3.5:2b"
+          ],
+          "vision": [
+            "qwen3.5:2b"
+          ]
         }
       },
       "T1": {
-        "chat": ["qwen3.5:4b"],
+        "chat": [
+          "qwen3.5:4b"
+        ],
         "embed": "qwen3-embedding:0.6b",
         "voice_base": "gemma4:e2b",
         "voice_modelfile": "ollama/Modelfile.gemma4-voice-e2b",
         "long_context_modelfile": "",
         "role_picks": {
-          "general": ["qwen3.5:4b", "gemma4:e2b"],
-          "coding": ["qwen3.5:4b", "qwen3:4b"],
-          "reasoning": ["qwen3:4b", "phi4-mini:3.8b"],
-          "fast": ["llama3.2:3b", "qwen3.5:2b"],
-          "vision": ["qwen3.5:4b", "gemma4:e2b"]
+          "general": [
+            "qwen3.5:4b",
+            "gemma4:e2b"
+          ],
+          "coding": [
+            "qwen3.5:4b",
+            "qwen3:4b"
+          ],
+          "reasoning": [
+            "qwen3:4b",
+            "phi4-mini:3.8b"
+          ],
+          "fast": [
+            "llama3.2:3b",
+            "qwen3.5:2b"
+          ],
+          "vision": [
+            "qwen3.5:4b",
+            "gemma4:e2b"
+          ]
         }
       },
       "T2": {
-        "chat": ["gemma4:e4b"],
+        "chat": [
+          "gemma4:e4b"
+        ],
         "embed": "bge-m3:latest",
         "voice_base": "gemma4:e4b",
         "voice_modelfile": "ollama/Modelfile.gemma4-voice-e4b",
         "long_context_modelfile": "",
         "role_picks": {
-          "general": ["gemma4:e4b", "qwen3.5:4b", "llama3.1:8b"],
-          "coding": ["qwen2.5-coder:7b", "qwen3.5:9b"],
-          "reasoning": ["qwen3:8b", "deepseek-r1:8b"],
-          "fast": ["qwen3.5:4b", "qwen3:4b"],
-          "vision": ["gemma4:e4b", "qwen3.5:4b", "qwen3.5:9b"]
+          "general": [
+            "gemma4:e4b",
+            "qwen3.5:4b",
+            "llama3.1:8b"
+          ],
+          "coding": [
+            "qwen2.5-coder:7b",
+            "qwen3.5:9b"
+          ],
+          "reasoning": [
+            "qwen3:8b",
+            "deepseek-r1:8b"
+          ],
+          "fast": [
+            "qwen3.5:4b",
+            "qwen3:4b"
+          ],
+          "vision": [
+            "gemma4:e4b",
+            "qwen3.5:4b",
+            "qwen3.5:9b"
+          ]
         }
       },
       "T3": {
-        "chat": ["gemma4:12b", "qwen3.5:9b"],
+        "chat": [
+          "gemma4:12b",
+          "qwen3.5:9b"
+        ],
         "embed": "bge-m3:latest",
         "voice_base": "gemma4:e4b",
         "voice_modelfile": "ollama/Modelfile.gemma4-voice-e4b",
         "long_context_modelfile": "ollama/Modelfile.qwen35-64k",
         "role_picks": {
-          "general": ["gemma4:12b", "qwen3.5:9b", "mistral-nemo:12b"],
-          "coding": ["qwen2.5-coder:14b", "qwen3.5:9b"],
-          "reasoning": ["qwen3:14b", "deepseek-r1:14b", "phi4:14b"],
-          "fast": ["gemma4:e4b", "qwen3:8b"],
-          "vision": ["gemma4:12b", "qwen3.5:9b"]
+          "general": [
+            "gemma4:12b",
+            "qwen3.5:9b",
+            "mistral-nemo:12b"
+          ],
+          "coding": [
+            "qwen2.5-coder:14b",
+            "qwen3.5:9b"
+          ],
+          "reasoning": [
+            "qwen3:14b",
+            "deepseek-r1:14b",
+            "phi4:14b"
+          ],
+          "fast": [
+            "gemma4:e4b",
+            "qwen3:8b"
+          ],
+          "vision": [
+            "gemma4:12b",
+            "qwen3.5:9b"
+          ]
         }
       },
       "T4": {
-        "chat": ["gemma4:12b", "qwen3.5:9b"],
+        "chat": [
+          "gemma4:12b",
+          "qwen3.5:9b"
+        ],
         "embed": "bge-m3:latest",
         "voice_base": "gemma4:e4b",
         "voice_modelfile": "ollama/Modelfile.gemma4-voice-e4b",
         "long_context_modelfile": "ollama/Modelfile.qwen35-64k",
         "role_picks": {
-          "general": ["gemma4:12b", "gpt-oss:20b", "qwen3:14b"],
-          "coding": ["qwen2.5-coder:14b", "devstral:24b", "gpt-oss:20b"],
-          "reasoning": ["gpt-oss:20b", "qwen3:14b", "deepseek-r1:14b"],
-          "fast": ["gemma4:e4b", "qwen3:8b"],
-          "vision": ["gemma4:12b", "qwen3.5:9b"]
+          "general": [
+            "gemma4:12b",
+            "gpt-oss:20b",
+            "qwen3:14b"
+          ],
+          "coding": [
+            "qwen2.5-coder:14b",
+            "devstral:24b",
+            "gpt-oss:20b"
+          ],
+          "reasoning": [
+            "gpt-oss:20b",
+            "qwen3:14b",
+            "deepseek-r1:14b"
+          ],
+          "fast": [
+            "gemma4:e4b",
+            "qwen3:8b"
+          ],
+          "vision": [
+            "gemma4:12b",
+            "qwen3.5:9b"
+          ]
         }
       },
       "T5": {
-        "chat": ["gemma4:26b", "gemma4:12b"],
+        "chat": [
+          "gemma4:26b",
+          "gemma4:12b"
+        ],
         "embed": "bge-m3:latest",
         "voice_base": "gemma4:e4b",
         "voice_modelfile": "ollama/Modelfile.gemma4-voice-e4b",
         "long_context_modelfile": "",
         "role_picks": {
-          "general": ["gemma4:26b", "qwen3.5:27b", "gemma4:31b", "qwen3:30b"],
-          "coding": ["qwen3-coder:30b", "devstral-small-2:24b", "qwen2.5-coder:32b"],
-          "reasoning": ["qwen3.5:27b", "deepseek-r1:32b", "gpt-oss:20b"],
-          "fast": ["qwen3:30b", "gemma4:12b"],
-          "vision": ["gemma4:26b", "qwen3.5:27b", "gemma4:31b"]
+          "general": [
+            "gemma4:26b",
+            "qwen3.5:27b",
+            "gemma4:31b",
+            "qwen3:30b"
+          ],
+          "coding": [
+            "qwen3-coder:30b",
+            "devstral-small-2:24b",
+            "qwen2.5-coder:32b"
+          ],
+          "reasoning": [
+            "qwen3.5:27b",
+            "deepseek-r1:32b",
+            "gpt-oss:20b"
+          ],
+          "fast": [
+            "qwen3:30b",
+            "gemma4:12b"
+          ],
+          "vision": [
+            "gemma4:26b",
+            "qwen3.5:27b",
+            "gemma4:31b"
+          ]
         }
       }
     }
@@ -507,30 +801,59 @@
     "min_ram_gb": 32,
     "prefers_nvme": true,
     "cuda_12_4": {
-      "bin_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/llama-b13638-bin-win-cuda-12.4-x64.zip",
-      "cudart_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/cudart-llama-bin-win-cuda-12.4-x64.zip",
-      "size_gb": 0.45
+      "size_gb": 0.45,
+      "bin": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/llama-b13638-bin-win-cuda-12.4-x64.zip",
+        "revision": "b13638",
+        "size_bytes": 409724506,
+        "sha256": "b61648ac87e04f2018376203949dcdc407aa9f244b27f1a416eefe85d1f06364"
+      },
+      "cudart": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/cudart-llama-bin-win-cuda-12.4-x64.zip",
+        "revision": "b13638",
+        "size_bytes": 391443627,
+        "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+      }
     },
     "cuda_13_5": {
-      "bin_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/llama-b13638-bin-win-cuda-13.5-x64.zip",
-      "cudart_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/cudart-llama-bin-win-cuda-13.5-x64.zip",
-      "size_gb": 0.45
+      "size_gb": 0.45,
+      "bin": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/llama-b13638-bin-win-cuda-13.5-x64.zip",
+        "revision": "b13638",
+        "size_bytes": 241000617,
+        "sha256": "fd48ef33c75a1e04cd74f54668caff12edf4119885ee41a0ee20237bea649c64"
+      },
+      "cudart": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13638/cudart-llama-bin-win-cuda-13.5-x64.zip",
+        "revision": "b13638",
+        "size_bytes": 426314199,
+        "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+      }
     },
     "qwen4_35b_a3b": [
       {
         "rel_path": "models/Qwen4-35B-A3B-UD-IQ4_XS/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
         "size_gb": 11.2,
-        "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+        "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        "revision": "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda",
+        "size_bytes": 20516282464,
+        "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832"
       },
       {
         "rel_path": "models/Qwen4-35B-A3B-UD-IQ4_XS/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
         "size_gb": 10.7,
-        "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
+        "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+        "revision": "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda",
+        "size_bytes": 11520258240,
+        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
       },
       {
         "rel_path": "models/Qwen4-35B-A3B-UD-IQ4_XS/mmproj-F16.gguf",
         "size_gb": 0.9,
-        "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-F16.gguf"
+        "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/mmproj-F16.gguf",
+        "revision": "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda",
+        "size_bytes": 899283200,
+        "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"
       }
     ]
   },
@@ -543,8 +866,18 @@
       "file": "en_US-amy-medium.onnx",
       "size_gb": 0.06,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx",
-      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/en/en_US/amy/medium/en_US-amy-medium.onnx",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 63221984,
+        "sha256": "cf9ccdec59f05adee47173f6fb4d89e8b0c5f30c178748d2572fe4efd1d2724c"
+      },
+      "json": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/en/en_US/amy/medium/en_US-amy-medium.onnx.json",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 6289,
+        "sha256": "27490c2197e3e7b566b051fc0b1dae21200e72b44c209731419effdbbe0789e5"
+      }
     },
     {
       "id": "ramona",
@@ -554,8 +887,18 @@
       "file": "de_DE-ramona-low.onnx",
       "size_gb": 0.06,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/ramona/low/de_DE-ramona-low.onnx",
-      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/ramona/low/de_DE-ramona-low.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/de/de_DE/ramona/low/de_DE-ramona-low.onnx",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 63104526,
+        "sha256": "a1068592532aad8c49bf3d1a01b8749c11d7dba726689ee28ad64e7b627ae4c5"
+      },
+      "json": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/de/de_DE/ramona/low/de_DE-ramona-low.onnx.json",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 4157,
+        "sha256": "64906ab7a050ac685fa3dcea044baa798f67ed77be164f9c668a69298c6487d2"
+      }
     },
     {
       "id": "thorsten",
@@ -565,8 +908,18 @@
       "file": "de_DE-thorsten-high.onnx",
       "size_gb": 0.11,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx",
-      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 113895201,
+        "sha256": "9df1c43c61149ef9b39e618e2b861fbe41e1fcea9390b2dac62e8761573ea4f1"
+      },
+      "json": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx.json",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 4875,
+        "sha256": "6de734444e4c3f9e33b7ebe2746dbc19b71e85f613e79c65acf623200b99a76a"
+      }
     },
     {
       "id": "lila",
@@ -576,8 +929,18 @@
       "file": "de_DE-lila_hokuspokus-high.onnx",
       "size_gb": 0.11,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/mahihossain/lila-piper-voices-de/resolve/main/de_DE-lila_hokuspokus-high.onnx",
-      "json_url": "https://huggingface.co/mahihossain/lila-piper-voices-de/resolve/main/de_DE-lila_hokuspokus-high.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/mahihossain/lila-piper-voices-de/resolve/ca423458ad90e9f6767d9db678163547593846a1/de_DE-lila_hokuspokus-high.onnx",
+        "revision": "ca423458ad90e9f6767d9db678163547593846a1",
+        "size_bytes": 114204024,
+        "sha256": "3bc3a5331c8877183ae983d6a4a2987c86cc7fbfb33d8e896e620104bf997475"
+      },
+      "json": {
+        "url": "https://huggingface.co/mahihossain/lila-piper-voices-de/resolve/ca423458ad90e9f6767d9db678163547593846a1/de_DE-lila_hokuspokus-high.onnx.json",
+        "revision": "ca423458ad90e9f6767d9db678163547593846a1",
+        "size_bytes": 5112,
+        "sha256": "1e48675f37cf007c7a19a3b2dc138754c4c9dc873b45f560aa4d4df483e0024b"
+      }
     },
     {
       "id": "antalia",
@@ -587,8 +950,18 @@
       "file": "tr_TR-antalia-medium.onnx",
       "size_gb": 0.06,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/ozgurguler/piper-tr-antalia-medium/resolve/main/tr_TR-antalia-medium.onnx",
-      "json_url": "https://huggingface.co/ozgurguler/piper-tr-antalia-medium/resolve/main/tr_TR-antalia-medium.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/ozgurguler/piper-tr-antalia-medium/resolve/22b2a016887632416c2a5fb2de515c3957077e47/tr_TR-antalia-medium.onnx",
+        "revision": "22b2a016887632416c2a5fb2de515c3957077e47",
+        "size_bytes": 63516050,
+        "sha256": "8da26b23b8855ce9fcd600a8756dc2cbeed6f9014e899d90df637c899e03cdf4"
+      },
+      "json": {
+        "url": "https://huggingface.co/ozgurguler/piper-tr-antalia-medium/resolve/22b2a016887632416c2a5fb2de515c3957077e47/tr_TR-antalia-medium.onnx.json",
+        "revision": "22b2a016887632416c2a5fb2de515c3957077e47",
+        "size_bytes": 5259,
+        "sha256": "e6ff7446c60e0f7e62fc972bd99f3c68a9f0a45ee48d3f508dcde764e8501f3f"
+      }
     },
     {
       "id": "fettah",
@@ -610,8 +983,18 @@
       "file": "es_ES-davefx-medium.onnx",
       "size_gb": 0.06,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx",
-      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 63221984,
+        "sha256": "d2c9224e122321aac3c33343957fff4d0f465226cb74c66b0f520ca3f8c0dd07"
+      },
+      "json": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 6175,
+        "sha256": "7d82d069eccca0f87963bd23c33166fe1ef6d24a6b231543931bfe692397f256"
+      }
     },
     {
       "id": "siwis",
@@ -621,8 +1004,18 @@
       "file": "fr_FR-siwis-medium.onnx",
       "size_gb": 0.06,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx",
-      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 63221984,
+        "sha256": "b1d946fd68d0347155fa59bce0a018924abbef3c1561181db45ca463d83963ef"
+      },
+      "json": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 6369,
+        "sha256": "3b3efdbcdcae930c40d8255527170ec5c87bf05e510b67f53d75fd028df40f43"
+      }
     },
     {
       "id": "paola",
@@ -632,8 +1025,18 @@
       "file": "it_IT-paola-medium.onnx",
       "size_gb": 0.06,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/it/it_IT/paola/medium/it_IT-paola-medium.onnx",
-      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/it/it_IT/paola/medium/it_IT-paola-medium.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/it/it_IT/paola/medium/it_IT-paola-medium.onnx",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 63221984,
+        "sha256": "f9b8658aa8c01f8280aa88488f6e7643a639b6225a81514c40440a01f6364a20"
+      },
+      "json": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/it/it_IT/paola/medium/it_IT-paola-medium.onnx.json",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 6114,
+        "sha256": "10e46e8534dd2d4051f1534ba6542f189f854454acea44a6d45ff464a83260fa"
+      }
     },
     {
       "id": "gosia",
@@ -643,8 +1046,18 @@
       "file": "pl_PL-gosia-medium.onnx",
       "size_gb": 0.06,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/pl/pl_PL/gosia/medium/pl_PL-gosia-medium.onnx",
-      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/pl/pl_PL/gosia/medium/pl_PL-gosia-medium.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/pl/pl_PL/gosia/medium/pl_PL-gosia-medium.onnx",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 63221984,
+        "sha256": "d322ded1f1daffeab41bbacd43d6f62ac83a4a5d4d63a297aa39f345f506b358"
+      },
+      "json": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/pl/pl_PL/gosia/medium/pl_PL-gosia-medium.onnx.json",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 6131,
+        "sha256": "f0cc2f4f53d60274a79bf6ec9d8d17c02e188ae3c7cc170f6d308a97526c351b"
+      }
     },
     {
       "id": "pim",
@@ -654,8 +1067,18 @@
       "file": "nl_NL-pim-medium.onnx",
       "size_gb": 0.06,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/nl/nl_NL/pim/medium/nl_NL-pim-medium.onnx",
-      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/nl/nl_NL/pim/medium/nl_NL-pim-medium.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/nl/nl_NL/pim/medium/nl_NL-pim-medium.onnx",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 63221984,
+        "sha256": "1e1ed370c3b60ca734e525bdcd1f05f71b42bfb0a15693f1e89c012d72052d2a"
+      },
+      "json": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/nl/nl_NL/pim/medium/nl_NL-pim-medium.onnx.json",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 6288,
+        "sha256": "eaf09475a6b62191e2f3045202d63b9eb77d5f9769cf2de2f12d4d3c046bf3ac"
+      }
     },
     {
       "id": "faber",
@@ -665,8 +1088,18 @@
       "file": "pt_BR-faber-medium.onnx",
       "size_gb": 0.06,
       "source": "huggingface",
-      "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx",
-      "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json"
+      "onnx": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 63221984,
+        "sha256": "75e913eb463db0b6ac7ddf68d3e4c9ac19ace36dc3b710a81039b448352b8ffc"
+      },
+      "json": {
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json",
+        "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
+        "size_bytes": 6257,
+        "sha256": "6b6801319e5a70aa4d75c63343515f55d1cd671ecd1ac511586bc16216812261"
+      }
     }
   ],
   "comfyui_runtime": {
@@ -685,19 +1118,28 @@
           "rel_path": "unet/z-image-turbo-Q4_K_M.gguf",
           "size_gb": 4.2,
           "repo": "unsloth/Z-Image-Turbo-GGUF",
-          "url": "https://huggingface.co/unsloth/Z-Image-Turbo-GGUF/resolve/main/z-image-turbo-Q4_K_M.gguf"
+          "url": "https://huggingface.co/unsloth/Z-Image-Turbo-GGUF/resolve/b40f712c569ecfff42f2307dcc43399ae1d71318/z-image-turbo-Q4_K_M.gguf",
+          "revision": "b40f712c569ecfff42f2307dcc43399ae1d71318",
+          "size_bytes": 3850130496,
+          "sha256": "4ab6bceb1f0b82c9e725f123848018eac662a6fc1d467c019e13e701afb7b55c"
         },
         {
           "rel_path": "text_encoders/qwen_3_4b.safetensors",
           "size_gb": 7.49,
           "repo": "Comfy-Org/z_image_turbo",
-          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/text_encoders/qwen_3_4b.safetensors",
+          "revision": "6fc90a3b1b653e935a0d175e260736de25b84df5",
+          "size_bytes": 8044982048,
+          "sha256": "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a"
         },
         {
           "rel_path": "vae/ae.safetensors",
           "size_gb": 0.31,
           "repo": "Comfy-Org/z_image_turbo",
-          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors",
+          "revision": "6fc90a3b1b653e935a0d175e260736de25b84df5",
+          "size_bytes": 335304388,
+          "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
         }
       ]
     },
@@ -711,19 +1153,28 @@
           "rel_path": "unet/Chroma1-HD-Q4_K_M.gguf",
           "size_gb": 5.18,
           "repo": "silveroxides/Chroma1-HD-GGUF",
-          "url": "https://huggingface.co/silveroxides/Chroma1-HD-GGUF/resolve/main/Chroma1-HD-Q4_K_M.gguf"
+          "url": "https://huggingface.co/silveroxides/Chroma1-HD-GGUF/resolve/d3b77bf4eb5b84c0b50e9a1e83f6e8074ed85f82/Chroma1-HD-Q4_K_M.gguf",
+          "revision": "d3b77bf4eb5b84c0b50e9a1e83f6e8074ed85f82",
+          "size_bytes": 5566533792,
+          "sha256": "086f561e371d442b82b2c3689149da75046754c62a35293932cda397fc2bf9d2"
         },
         {
           "rel_path": "text_encoders/t5xxl_fp8_e4m3fn_scaled.safetensors",
           "size_gb": 4.8,
           "repo": "comfyanonymous/flux_text_encoders",
-          "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn_scaled.safetensors"
+          "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5/t5xxl_fp8_e4m3fn_scaled.safetensors",
+          "revision": "6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5",
+          "size_bytes": 5157348688,
+          "sha256": "a498f0485dc9536735258018417c3fd7758dc3bccc0a645feaa472b34955557a"
         },
         {
           "rel_path": "vae/ae.safetensors",
           "size_gb": 0.31,
           "repo": "Comfy-Org/z_image_turbo",
-          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors",
+          "revision": "6fc90a3b1b653e935a0d175e260736de25b84df5",
+          "size_bytes": 335304388,
+          "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
         }
       ]
     },
@@ -737,19 +1188,28 @@
           "rel_path": "diffusion_models/z_image_turbo_bf16.safetensors",
           "size_gb": 11.46,
           "repo": "Comfy-Org/z_image_turbo",
-          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_bf16.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/diffusion_models/z_image_turbo_bf16.safetensors",
+          "revision": "6fc90a3b1b653e935a0d175e260736de25b84df5",
+          "size_bytes": 12309866400,
+          "sha256": "2407613050b809ffdff18a4ac99af83ea6b95443ecebdf80e064a79c825574a6"
         },
         {
           "rel_path": "text_encoders/qwen_3_4b.safetensors",
           "size_gb": 7.49,
           "repo": "Comfy-Org/z_image_turbo",
-          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/text_encoders/qwen_3_4b.safetensors",
+          "revision": "6fc90a3b1b653e935a0d175e260736de25b84df5",
+          "size_bytes": 8044982048,
+          "sha256": "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a"
         },
         {
           "rel_path": "vae/ae.safetensors",
           "size_gb": 0.31,
           "repo": "Comfy-Org/z_image_turbo",
-          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors",
+          "revision": "6fc90a3b1b653e935a0d175e260736de25b84df5",
+          "size_bytes": 335304388,
+          "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
         }
       ]
     },
@@ -763,25 +1223,37 @@
           "rel_path": "unet/Qwen_Image_Edit-Q4_K_M.gguf",
           "size_gb": 12.17,
           "repo": "QuantStack/Qwen-Image-Edit-GGUF",
-          "url": "https://huggingface.co/QuantStack/Qwen-Image-Edit-GGUF/resolve/main/Qwen_Image_Edit-Q4_K_M.gguf"
+          "url": "https://huggingface.co/QuantStack/Qwen-Image-Edit-GGUF/resolve/acab6f9f09973bc8a128a1e04e809acb65784e1c/Qwen_Image_Edit-Q4_K_M.gguf",
+          "revision": "acab6f9f09973bc8a128a1e04e809acb65784e1c",
+          "size_bytes": 13065746976,
+          "sha256": "52fde8590c26b361158bf40c573cc18805c65279cdd86fb38710863771c8eaf0"
         },
         {
           "rel_path": "loras/Qwen-Image-Edit-Lightning-4steps-V1.0.safetensors",
           "size_gb": 1.58,
           "repo": "lightx2v/Qwen-Image-Lightning",
-          "url": "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main/Qwen-Image-Edit-Lightning-4steps-V1.0.safetensors"
+          "url": "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/d468c534b360e0754c6bf9e38ed49e1e09cd2e2a/Qwen-Image-Edit-Lightning-4steps-V1.0.safetensors",
+          "revision": "d468c534b360e0754c6bf9e38ed49e1e09cd2e2a",
+          "size_bytes": 1698951104,
+          "sha256": "e752ea1553f09626362a47728a43826d22d21f3ea3b19e26b4c6c023ef43cc1b"
         },
         {
           "rel_path": "text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
           "size_gb": 8.74,
           "repo": "Comfy-Org/Qwen-Image_ComfyUI",
-          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/1f12b17be14c89b026c51a91d67c32f84bb047bc/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+          "revision": "1f12b17be14c89b026c51a91d67c32f84bb047bc",
+          "size_bytes": 9384670680,
+          "sha256": "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4"
         },
         {
           "rel_path": "vae/qwen_image_vae.safetensors",
           "size_gb": 0.24,
           "repo": "Comfy-Org/Qwen-Image_ComfyUI",
-          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/1f12b17be14c89b026c51a91d67c32f84bb047bc/split_files/vae/qwen_image_vae.safetensors",
+          "revision": "1f12b17be14c89b026c51a91d67c32f84bb047bc",
+          "size_bytes": 253806246,
+          "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f"
         }
       ]
     },
@@ -795,73 +1267,109 @@
           "rel_path": "unet/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf",
           "size_gb": 8.99,
           "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
-          "url": "https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF/resolve/main/HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
+          "url": "https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF/resolve/73eafba53a1a8f29254e4c77f92e74ea27d7cd6f/HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf",
+          "revision": "73eafba53a1a8f29254e4c77f92e74ea27d7cd6f",
+          "size_bytes": 9650090496,
+          "sha256": "e0c490c6e316fd91ff52034e4ca66b825717e33ff11624585c0ccfcb5d410c59"
         },
         {
           "rel_path": "unet/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
           "size_gb": 8.99,
           "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
-          "url": "https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF/resolve/main/LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf"
+          "url": "https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF/resolve/73eafba53a1a8f29254e4c77f92e74ea27d7cd6f/LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
+          "revision": "73eafba53a1a8f29254e4c77f92e74ea27d7cd6f",
+          "size_bytes": 9650090496,
+          "sha256": "091a5bae02e14aa016bc9b10a7892efda4c629346b81c5dcebbe30ea2ac8923a"
         },
         {
           "rel_path": "loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
           "size_gb": 1.14,
           "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
-          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+          "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+          "size_bytes": 1226977424,
+          "sha256": "698321cb86bd30c4af06c9b84e656a1048c8cb54e06d50694536fb5de37fde41"
         },
         {
           "rel_path": "loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
           "size_gb": 1.14,
           "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
-          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+          "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+          "size_bytes": 1226977424,
+          "sha256": "ec95216e614b3c132c11bfb387b11feedf62163150ccc9068bca8a189771e75a"
         },
         {
           "rel_path": "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
           "size_gb": 6.27,
           "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
-          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/ddc3310a3aea914622253a6ef0f14b114ef62f3d/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "revision": "ddc3310a3aea914622253a6ef0f14b114ef62f3d",
+          "size_bytes": 6735906897,
+          "sha256": "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68"
         },
         {
           "rel_path": "vae/wan_2.1_vae.safetensors",
           "size_gb": 0.24,
           "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
-          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors"
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/ddc3310a3aea914622253a6ef0f14b114ef62f3d/split_files/vae/wan_2.1_vae.safetensors",
+          "revision": "ddc3310a3aea914622253a6ef0f14b114ef62f3d",
+          "size_bytes": 253815318,
+          "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
         },
         {
           "rel_path": "mmaudio/mmaudio_large_44k_v2_fp16.safetensors",
           "size_gb": 1.92,
           "repo": "Kijai/MMAudio_safetensors",
-          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/mmaudio_large_44k_v2_fp16.safetensors"
+          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/5984623e6b436818c6ff287ef6eec93e3e05aa3f/mmaudio_large_44k_v2_fp16.safetensors",
+          "revision": "5984623e6b436818c6ff287ef6eec93e3e05aa3f",
+          "size_bytes": 2061198424,
+          "sha256": "a61378951ba4e8bfde2e977c0ad8211a7e02e1e92fd6a5b1c258a6464c1d102f"
         },
         {
           "rel_path": "mmaudio/apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors",
           "size_gb": 1.84,
           "repo": "Kijai/MMAudio_safetensors",
-          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors"
+          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/5984623e6b436818c6ff287ef6eec93e3e05aa3f/apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors",
+          "revision": "5984623e6b436818c6ff287ef6eec93e3e05aa3f",
+          "size_bytes": 1973509450,
+          "sha256": "d8ad903a79adc2b29bacfeedabfa3d78b03d36d3b4dcb885c0649fe8c5d763cb"
         },
         {
           "rel_path": "mmaudio/mmaudio_vae_44k_fp16.safetensors",
           "size_gb": 0.57,
           "repo": "Kijai/MMAudio_safetensors",
-          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/mmaudio_vae_44k_fp16.safetensors"
+          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/5984623e6b436818c6ff287ef6eec93e3e05aa3f/mmaudio_vae_44k_fp16.safetensors",
+          "revision": "5984623e6b436818c6ff287ef6eec93e3e05aa3f",
+          "size_bytes": 610966060,
+          "sha256": "2598189f081bd10c86975106e5b6e2490168667429a75b52d77671283f245649"
         },
         {
           "rel_path": "mmaudio/mmaudio_synchformer_fp16.safetensors",
           "size_gb": 0.44,
           "repo": "Kijai/MMAudio_safetensors",
-          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/mmaudio_synchformer_fp16.safetensors"
+          "url": "https://huggingface.co/Kijai/MMAudio_safetensors/resolve/5984623e6b436818c6ff287ef6eec93e3e05aa3f/mmaudio_synchformer_fp16.safetensors",
+          "revision": "5984623e6b436818c6ff287ef6eec93e3e05aa3f",
+          "size_bytes": 474981098,
+          "sha256": "b8d05128c76da6ee88720a89d25a5f86c603589883d02b53f563c3c66afe3581"
         },
         {
           "rel_path": "mmaudio/nvidia/bigvgan_v2_44khz_128band_512x/bigvgan_generator.pt",
           "size_gb": 0.45,
           "repo": "nvidia/bigvgan_v2_44khz_128band_512x",
-          "url": "https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x/resolve/main/bigvgan_generator.pt"
+          "url": "https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x/resolve/95a9d1dcb12906c03edd938d77b9333d6ded7dfb/bigvgan_generator.pt",
+          "revision": "95a9d1dcb12906c03edd938d77b9333d6ded7dfb",
+          "size_bytes": 489041291,
+          "sha256": "d9fe7ec6bd0b44ed9d66973d5012d8181c1570b01e5c72df51973e241dccd357"
         },
         {
           "rel_path": "mmaudio/nvidia/bigvgan_v2_44khz_128band_512x/config.json",
           "size_gb": 0.01,
           "repo": "nvidia/bigvgan_v2_44khz_128band_512x",
-          "url": "https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x/resolve/main/config.json"
+          "url": "https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x/resolve/95a9d1dcb12906c03edd938d77b9333d6ded7dfb/config.json",
+          "revision": "95a9d1dcb12906c03edd938d77b9333d6ded7dfb",
+          "size_bytes": 1403,
+          "sha256": "65b7f487bfaf15256056a75f6667ef5f640214c981922a111927873705ea4ddb"
         }
       ]
     }

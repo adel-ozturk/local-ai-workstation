@@ -256,7 +256,8 @@ def test_skill_package_and_catalog_invariants():
     catalog = json.loads(
         resolve_repo_path("skills/local-ai-workstation/references/model-catalog.json").read_text(encoding="utf-8")
     )
-    assert catalog["schema_version"] == 2
+    assert catalog["schema_version"] == 3
+    assert "/resolve/main/" not in json.dumps(catalog)
     assert {"ollama", "heavy_llm", "piper_voices", "comfyui_pipelines"}.issubset(catalog.keys())
     model_tags = {m["tag"] for m in catalog["ollama"]["models"]}
     embed_tags = {e["tag"] for e in catalog["ollama"]["embeddings"]}
@@ -273,12 +274,18 @@ def test_skill_package_and_catalog_invariants():
     assert {"en", "de", "tr", "es", "fr", "it", "pl", "nl", "pt"}.issubset(piper_langs)
     for voice in catalog["piper_voices"]:
         if voice.get("source") != "manual_or_community":
-            assert voice["onnx_url"].startswith("https://"), f"Piper voice {voice['id']} missing https URL"
+            assert voice["onnx"]["url"].startswith("https://"), f"Piper voice {voice['id']} missing https URL"
+            assert len(voice["onnx"]["sha256"]) == 64
+            assert voice["onnx"]["size_bytes"] > 0
     for asset in catalog["heavy_llm"]["qwen4_35b_a3b"]:
         assert asset["url"].startswith("https://"), f"heavy_llm asset {asset['rel_path']} missing https URL"
+        assert len(asset["sha256"]) == 64
+        assert asset["size_bytes"] > 0
     for pipe_id, pipe_cfg in catalog["comfyui_pipelines"].items():
         wf_name = pipe_cfg["workflow"]
         resolve_repo_path(f"comfyui/workflows/{wf_name}")
         assert pipe_cfg["min_vram_gb"] >= 8, f"{pipe_id} missing valid min_vram_gb"
         for asset in pipe_cfg["assets"]:
             assert asset["url"].startswith("https://"), f"{pipe_id}:{asset['rel_path']} missing https URL"
+            assert len(asset["sha256"]) == 64
+            assert asset["size_bytes"] > 0
