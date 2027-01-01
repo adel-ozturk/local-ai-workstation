@@ -107,11 +107,16 @@ def test_dockerfiles_hardening_and_pinning():
         assert first_line.startswith("FROM python:3.12")
         assert "@sha256:" in first_line
         if service == "mcp-tools":
-            assert "google-re2==" in df
+            reqs = resolve_repo_path("docker/mcp-tools/requirements.txt").read_text(encoding="utf-8")
+            assert "--require-hashes" in df
+            assert "google-re2==" in reqs
             assert "chmod 0555 /app" in df
             assert "chmod 0444 /app/server.py" in df
             assert "chown mcpuser:mcpuser /workspace" in df
+        if service == "tts-router":
+            assert "--require-hashes" in df
         if service == "jupyter":
+            assert "--require-hashes" in df
             assert "--ServerApp.token" not in df
             assert "sh -c" not in df
             assert "assert " not in df

@@ -1,0 +1,20 @@
+# CI-only compose override for Ubuntu integration tests (throwaway admin + localhost port).
+services:
+  open-webui:
+    ports:
+      - "127.0.0.1:3000:8080"
+    environment:
+      - WEBUI_SESSION_COOKIE_SECURE=False
+      - WEBUI_ADMIN_EMAIL=ci-admin@example.local
+      - WEBUI_ADMIN_PASSWORD=ci-throwaway-password-123
+      - WEBUI_ADMIN_NAME=CI Admin
+      - AI_STACK_MODULES=core,search,sandbox
+      - ENABLE_HEAVY_LLM=False
+      - ENABLE_IMAGE_GEN=False
+      - ENABLE_IMAGE_EDIT=False
+      - ENABLE_VIDEO_GEN=False
+      - CONTENT_EXTRACTION_ENGINE=
+      - RAG_EMBEDDING_ENGINE=
+      - RAG_RERANKING_MODEL=
+      - AUDIO_STT_ENGINE=
+      - AUDIO_TTS_ENGINE=

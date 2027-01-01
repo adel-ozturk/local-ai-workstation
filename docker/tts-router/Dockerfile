@@ -7,11 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     espeak-ng \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir \
-    fastapi==0.115.12 \
-    uvicorn==0.34.0 \
-    httpx==0.28.1 \
-    piper-tts==1.9.2
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+    && rm -f /tmp/requirements.txt
 
 COPY app.py /app/app.py
 
