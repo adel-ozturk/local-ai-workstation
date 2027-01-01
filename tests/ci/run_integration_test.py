@@ -9,7 +9,13 @@ import urllib.request
 
 
 def run(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, text=True, capture_output=True, check=check)
+    proc = subprocess.run(cmd, text=True, encoding="utf-8", errors="replace", capture_output=True)
+    if check and proc.returncode != 0:
+        raise RuntimeError(
+            f"Command failed (rc={proc.returncode}): {cmd}\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    return proc
 
 
 def wait_for_health(url: str, timeout_s: int = 120) -> None:
@@ -31,47 +37,52 @@ def main() -> int:
     # 1. Run sync_webui_config.py twice; second run must be idempotent (no DB drift).
     r1 = run(["docker", "exec", "open-webui", "python3", "/app/sync_webui_config.py"])
     print("sync #1:", r1.stdout.strip())
-    snap1 = run([
-        "docker", "exec", "open-webui", "python3", "-c",
-        "import sqlite3; c=sqlite3.connect('/app/backend/data/webui.db'); print(c.execute('SELECT data FROM config ORDER BY id DESC LIMIT 1').fetchone()[0])",
-    ]).stdout.strip()
+    dump_cfg_py = (
+        "import json, sqlite3; "
+        "c=sqlite3.connect('/app/backend/data/webui.db'); "
+        "cols=[r[1] for r in c.execute('PRAGMA table_info(config)') if r[1] not in ('updated_at','created_at')]; "
+        "rows=c.execute('SELECT ' + ','.join(cols) + ' FROM config ORDER BY 1').fetchall(); "
+        "print(json.dumps(rows, sort_keys=True))"
+    )
+    snap1 = run(["docker", "exec", "open-webui", "python3", "-c", dump_cfg_py]).stdout.strip()
 
     r2 = run(["docker", "exec", "open-webui", "python3", "/app/sync_webui_config.py"])
     print("sync #2:", r2.stdout.strip())
-    snap2 = run([
-        "docker", "exec", "open-webui", "python3", "-c",
-        "import sqlite3; c=sqlite3.connect('/app/backend/data/webui.db'); print(c.execute('SELECT data FROM config ORDER BY id DESC LIMIT 1').fetchone()[0])",
-    ]).stdout.strip()
+    snap2 = run(["docker", "exec", "open-webui", "python3", "-c", dump_cfg_py]).stdout.strip()
     assert snap1 == snap2, "Second sync_webui_config.py run modified config!"
 
     # 2. Add a custom OpenAI provider in real config, sync again, verify it survives.
     add_provider_py = """
-import json, sqlite3
-c = sqlite3.connect('/app/backend/data/webui.db')
-row = c.execute('SELECT id, data FROM config ORDER BY id DESC LIMIT 1').fetchone()
-cfg = json.loads(row[1])
-cfg.setdefault('openai', {})
-cfg['openai']['enable'] = True
-cfg['openai']['api_base_urls'] = ['https://custom-ci.example.com/v1']
-cfg['openai']['api_keys'] = ['sk-ci-test']
-cfg['openai']['api_configs'] = {'0': {'enable': True}}
-c.execute('UPDATE config SET data=? WHERE id=?', (json.dumps(cfg), row[0]))
-c.commit()
+import asyncio, sys
+sys.path.insert(0, '/app/backend')
+from open_webui.models.config import Config
+async def go():
+    await Config.upsert({
+        'openai.enable': True,
+        'openai.api_base_urls': ['https://custom-ci.example.com/v1'],
+        'openai.api_keys': ['sk-ci-test'],
+        'openai.api_configs': {'0': {'enable': True}},
+    })
+asyncio.run(go())
 """
     run(["docker", "exec", "open-webui", "python3", "-c", add_provider_py])
     run(["docker", "exec", "open-webui", "python3", "/app/sync_webui_config.py"])
 
     verify_db_py = """
-import json, sqlite3
-c = sqlite3.connect('/app/backend/data/webui.db')
-cfg = json.loads(c.execute('SELECT data FROM config ORDER BY id DESC LIMIT 1').fetchone()[0])
-assert 'https://custom-ci.example.com/v1' in cfg['openai']['api_base_urls'], cfg['openai']
-assert cfg['openai']['enable'] is True
-mcp_ids = [t['info']['id'] for t in cfg['tool_server']['connections']]
-assert 'local-mcp-web' in mcp_ids and 'local-mcp-workspace' in mcp_ids, mcp_ids
-assert cfg['chat']['tool_permissions']['enable'] is True
-assert cfg['chat']['tool_permissions']['auto']['enable'] is True
-print('DB_CHECKS_OK')
+import asyncio, sys
+sys.path.insert(0, '/app/backend')
+from open_webui.models.config import Config
+async def go():
+    urls = await Config.get('openai.api_base_urls')
+    assert 'https://custom-ci.example.com/v1' in (urls or []), urls
+    assert await Config.get('openai.enable') is True
+    conns = await Config.get('tool_server.connections') or []
+    mcp_ids = [t['info']['id'] for t in conns]
+    assert 'local-mcp-web' in mcp_ids and 'local-mcp-workspace' in mcp_ids, mcp_ids
+    assert await Config.get('chat.tool_permissions.enable') is True
+    assert await Config.get('chat.tool_permissions.auto.enable') is True
+    print('DB_CHECKS_OK')
+asyncio.run(go())
 """
     v_out = run(["docker", "exec", "open-webui", "python3", "-c", verify_db_py]).stdout.strip()
     assert "DB_CHECKS_OK" in v_out, v_out

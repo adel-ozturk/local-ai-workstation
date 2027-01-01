@@ -48,8 +48,12 @@ Executed from a clean local clone of `release/1.5.0` (`$env:TEMP\local-ai-workst
   - `docker/mcp-tools/requirements.txt`: `No known vulnerabilities found`
   - `docker/tts-router/requirements.txt`: `No known vulnerabilities found`
   - `docker/jupyter/requirements.txt`: `No known vulnerabilities found, 1 ignored` (`CVE-2026-137940` on `pillow==13.0.0`, unfixed upstream, tracked in `.github/pip-audit-exceptions.json` with review date `2027-04-01`).
-- [ ] **PowerShell 7 (`pwsh`) tests:** **NOT VERIFIED** (`pwsh` is not installed on this workstation; only Windows PowerShell 5.1 is installed).
-- [ ] **Docker container build, live runtime, GPU, UAC, Windows Firewall, and GitHub Actions CI run:** **NOT VERIFIED** (not executed in this session).
+- [x] **PowerShell 7 (`pwsh` 7.7.1) script tests (`pwsh -NoProfile -File tests/test_scripts.ps1`):** `All PowerShell tests passed.`
+- [x] **PSScriptAnalyzer (`Invoke-ScriptAnalyzer` via `pwsh` 7.7.1):** `0 issues` across `scripts`, `llama-server`, and `tests/test_scripts.ps1`.
+- [x] **Docker `build-and-smoke` (Docker Desktop 29.10.1):** `local/mcp-tools:ci`, `local/tts-router:ci`, and `local/jupyter-sandbox:ci` all built cleanly with `pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt`; smoke checks passed (`mcp-tools` rejected `MCP_TOOLSET=bogus` with exit 1, `tts-router` detected `'de'` via `lingua`, `jupyter-sandbox` rejected placeholder `JUPYTER_TOKEN` with exit 1).
+- [x] **Docker real-container integration (`tests/ci/run_integration_test.py` in isolated Compose project `ai-v150-int`):** `[OK] All CI integration checks passed.` Verified real Open WebUI v0.14.0 boot, idempotent `sync_webui_config.py` (59 keys, 2 runs), user OpenAI provider survival, `local-mcp-web`/`local-mcp-workspace` registration, `chat.tool_permissions`, `internal: true` isolation on `jupyter` and `mcp-workspace` (no outbound internet and no `host.docker.internal:11434`), and live Jupyter kernel API creation.
+- [x] **WP1 live Docker loopback probe (`Test-DockerLoopbackReachable`):** Returned `True` on Windows 11 + Docker Desktop 29.10.1.
+- [ ] **UAC / Windows Firewall, live GPU stack, and remote GitHub Actions CI run:** **NOT VERIFIED** (not executed in this session to avoid modifying the live workstation or pushing to GitHub).
 
 ---
 
@@ -57,11 +61,9 @@ Executed from a clean local clone of `release/1.5.0` (`$env:TEMP\local-ai-workst
 
 | Item | Reason |
 |---|---|
-| PowerShell 7 (`pwsh`) execution of `tests/test_scripts.ps1` | `pwsh.exe` is not installed on the local machine; will run in GitHub Actions `windows-latest` CI. |
-| Docker image builds (`mcp-tools`, `tts-router`, `jupyter`) and container smoke/integration tests (`tests/ci/run_integration_test.py`) | Live Docker Desktop daemon / container runtime not exercised in this session; wired into `.github/workflows/ci.yml`. |
-| Windows Firewall / UAC elevation (`scripts/harden_firewall.ps1`, `Setup-AI-Workstation.ps1 -Phase apply -Approved`) | Requires interactive UAC elevation on a live Windows host. |
-| Live GPU / VRAM arbitration, Ollama, llama-server, ComfyUI, and `scripts/Measure-Stack.ps1` real runs | Live GPU stack not started in this session (`Measure-Stack.ps1` verified via `-DryRun` and unit tests). |
-| GitHub Actions CI workflow execution & PSScriptAnalyzer job | Branch `release/1.5.0` has not been pushed to GitHub. |
+| Windows Firewall / UAC elevation (`scripts/harden_firewall.ps1`, `Setup-AI-Workstation.ps1 -Phase apply -Approved`) | Requires interactive UAC elevation and modifies live host firewall, `OLLAMA_HOST`, and `.wslconfig`. |
+| Live GPU / VRAM arbitration, Ollama, llama-server, ComfyUI, Docling offline PDF, and `scripts/Measure-Stack.ps1` real runs | Live GPU stack not restarted/modified in this session (`Measure-Stack.ps1` verified via `-DryRun` and unit tests). |
+| Remote GitHub Actions CI workflow execution | Branch `release/1.5.0` has not been pushed to GitHub (all local equivalents of the CI jobs were executed and passed). |
 
 ---
 
@@ -69,7 +71,7 @@ Executed from a clean local clone of `release/1.5.0` (`$env:TEMP\local-ai-workst
 
 | `[VERIFY]` Item | Result / Fallback |
 |---|---|
-| **WP1:** Docker-to-host loopback probe (`host.docker.internal` -> `127.0.0.1`) | **NOT VERIFIED** live (no live Docker daemon). Implemented `Test-DockerLoopbackReachable` in `scripts/Common.psm1`; defaults to `127.0.0.1` and only switches to `0.0.0.0` if loopback fails *and* host firewall rules are verified (or `-AcceptUnprotectedBackends` is explicitly passed). |
+| **WP1:** Docker-to-host loopback probe (`host.docker.internal` -> `127.0.0.1`) | **VERIFIED (`True`)** live via `Test-DockerLoopbackReachable` on Windows 11 + Docker Desktop 29.10.1. `127.0.0.1` default backend bind works without requiring `0.0.0.0`. |
 | **WP3:** Docling offline PDF conversion on `rag_net` (`internal: true`) | **NOT VERIFIED** live. Added `docker/docker-compose.bootstrap.yml` and `-BootstrapOnline` flow in `Start-AI-Stack.ps1` to pre-warm Docling/Hugging Face caches before normal offline `internal: true` runs. |
 | **WP8:** Open WebUI image tool-call follow-up after `GpuBusyError` | **NOT VERIFIED** live. `vram_arbitrator.py` v1.3.0 raises `GpuBusyError` outside the broad `except` in `inlet` (verified by unit tests) so Open WebUI surfaces the busy message cleanly instead of silently proceeding. |
 | **WP9:** Open WebUI hybrid search with empty `RAG_RERANKING_MODEL` | **NOT VERIFIED** live. Applied the conservative fallback: `LOW_RAM_MODE=true` sets `RAG_RERANKING_MODEL=` (empty) and `ENABLE_RAG_HYBRID_SEARCH=False`, and `Start-AI-Stack.ps1` / `Test-AI-Stack.ps1` skip reranker checks in low-RAM mode. |

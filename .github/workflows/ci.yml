@@ -127,8 +127,11 @@ jobs:
       - name: Run PSScriptAnalyzer
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
-          $results = Invoke-ScriptAnalyzer -Path scripts, llama-server, tests/test_scripts.ps1 -Recurse -Settings .PSScriptAnalyzerSettings.psd1
+          $results = @('scripts', 'llama-server', 'tests/test_scripts.ps1') | ForEach-Object {
+            Invoke-ScriptAnalyzer -Path $_ -Recurse -Settings .PSScriptAnalyzerSettings.psd1
+          }
           if ($results) {
             $results | Format-Table -AutoSize
             exit 1
