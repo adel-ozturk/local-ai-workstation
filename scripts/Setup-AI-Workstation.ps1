@@ -41,6 +41,8 @@ param(
 
     [switch]$SkipFirewall,
 
+    [switch]$AcceptUnprotectedBackends,
+
     [switch]$IgnoreDiskCheck,
 
     [switch]$ForceIncompatible,
@@ -179,12 +181,12 @@ if ($Phase -eq "apply") {
     }
 
     if (-not (Test-Path -LiteralPath $probePath)) {
-        Write-Host "[1/6] Running hardware probe ($probePath)..." -ForegroundColor Cyan
+        Write-Host "[1/7] Running hardware probe ($probePath)..." -ForegroundColor Cyan
         & $probeScript -OutFile $probePath -Json *> $null
     }
     $probe = Get-Content -LiteralPath $probePath -Raw -Encoding UTF8 | ConvertFrom-Json
 
-    Write-Host "[2/6] Checking/installing prerequisites..." -ForegroundColor Cyan
+    Write-Host "[2/7] Checking/installing prerequisites..." -ForegroundColor Cyan
     & $prereqsScript -RootDir $RootDir -ProbeJson $probePath
     $prExit = $LASTEXITCODE
     $st = Get-InstallState -RootDir $RootDir
@@ -194,7 +196,7 @@ if ($Phase -eq "apply") {
     }
     if ($prExit -ne 0) { exit $prExit }
 
-    Write-Host "[3/6] Generating stack configuration..." -ForegroundColor Cyan
+    Write-Host "[3/7] Generating stack configuration..." -ForegroundColor Cyan
     $initArgs = @{
         RootDir   = $RootDir
         ProbeJson = $probePath
@@ -220,16 +222,11 @@ if ($Phase -eq "apply") {
     if ($AllowOneDrive) { $initArgs["AllowOneDrive"] = $true }
     & $initScript @initArgs
 
-    Write-Host "[4/6] Downloading/installing module assets..." -ForegroundColor Cyan
-    $assetArgs = @{ RootDir = $RootDir }
-    if ($IgnoreDiskCheck) { $assetArgs["IgnoreDiskCheck"] = $true }
-    & $assetsScript @assetArgs
-
     $cfg = Get-Content -LiteralPath (Join-Path $RootDir "stack.config.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     $finalPort = if ($cfg.webui_port) { [int]$cfg.webui_port } else { 3000 }
     $lanEnabled = [bool]$cfg.lan_enabled
 
-    Write-Host "[5/6] Checking Windows Firewall rules..." -ForegroundColor Cyan
+    Write-Host "[4/7] Checking Windows Firewall rules..." -ForegroundColor Cyan
     $existingFw = @(Get-NetFirewallRule -DisplayName 'AI-Stack:*' -ErrorAction SilentlyContinue)
     $hasVeth = (@(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -like 'vEthernet*' })).Count -gt 0
     $fwSig = "$lanEnabled|$($cfg.lan_subnet)|$finalPort|pinned=$hasVeth"
@@ -260,8 +257,20 @@ if ($Phase -eq "apply") {
         Write-Host "      [OK] Firewall rules up to date or -SkipFirewall specified." -ForegroundColor Green
     }
 
-    Write-Host "[6/6] First-boot online cache bootstrap..." -ForegroundColor Cyan
-    & $startScript -RootDir $RootDir -BootstrapOnline -NoBrowser
+    Write-Host "[5/7] Choosing backend bind address and configuring Ollama..." -ForegroundColor Cyan
+    $backendBind = Get-BackendBindAddress -RootDir $RootDir -SkipFirewall:$SkipFirewall -AcceptUnprotectedBackends:$AcceptUnprotectedBackends
+    Write-Host "      [OK] Backend bind address: $backendBind" -ForegroundColor Green
+    $ollamaCtx = if ($probe.recommendation -and $probe.recommendation.ollama_context_length) { [int]$probe.recommendation.ollama_context_length } else { 16384 }
+    $ollamaMaxLoaded = if ($probe.recommendation -and $probe.recommendation.ollama_max_loaded_models) { [int]$probe.recommendation.ollama_max_loaded_models } else { 2 }
+    [void](Set-OllamaHostConfig -RootDir $RootDir -BindAddress $backendBind -OllamaContextLength $ollamaCtx -OllamaMaxLoadedModels $ollamaMaxLoaded)
+
+    Write-Host "[6/7] Downloading/installing module assets..." -ForegroundColor Cyan
+    $assetArgs = @{ RootDir = $RootDir }
+    if ($IgnoreDiskCheck) { $assetArgs["IgnoreDiskCheck"] = $true }
+    & $assetsScript @assetArgs
+
+    Write-Host "[7/7] First-boot online cache bootstrap..." -ForegroundColor Cyan
+    & $startScript -RootDir $RootDir -BootstrapOnline -NoBrowser -AcceptUnprotectedBackends:$AcceptUnprotectedBackends
     if ($LASTEXITCODE -ne 0) {
         throw "Start-AI-Stack.ps1 -BootstrapOnline failed (exit $LASTEXITCODE)."
     }

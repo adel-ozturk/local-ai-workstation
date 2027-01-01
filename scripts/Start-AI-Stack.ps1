@@ -2,6 +2,7 @@ param(
     [switch]$NoBrowser,
     [switch]$Rebuild,
     [switch]$BootstrapOnline,
+    [switch]$AcceptUnprotectedBackends,
     [string]$RootDir = "",
     [string]$LanIp = ''
 )
@@ -63,10 +64,16 @@ if ($wp) {
     Write-Host "[NOTE] Wallpaper Engine is running (~250-400 MiB VRAM). Pause it if you need maximum VRAM headroom." -ForegroundColor Yellow
 }
 
-# 2. Ensure Ollama host server is running and bound to 0.0.0.0:11434 (not loopback-only) so WSL2/Docker can reach it.
+$backendBind = Get-StoredBackendBind -RootDir $RootDir
+if ($backendBind -eq "0.0.0.0" -and (-not $AcceptUnprotectedBackends) -and (-not (Test-BackendFirewallRules))) {
+    Write-Host "[ERROR] backend_bind is 0.0.0.0, but AI-Stack:* Windows Firewall block rules for ports 11434, 8188, and 8085 are missing. Run scripts\harden_firewall.ps1 as Administrator first (or pass -AcceptUnprotectedBackends)." -ForegroundColor Red
+    exit 1
+}
+
+# 2. Ensure Ollama host server is running on the configured bind address ($backendBind:11434).
 $ollamaRunning = Test-HttpOk "http://127.0.0.1:11434/api/version"
-$ollamaLoopbackOnly = $false
-if ($ollamaRunning) {
+$ollamaNeedsBindRestart = $false
+if ($ollamaRunning -and $backendBind -eq "0.0.0.0") {
     $ollamaListeners = @(
         try {
             [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
@@ -75,19 +82,19 @@ if ($ollamaRunning) {
         } catch { @() }
     )
     if ($ollamaListeners.Count -gt 0 -and -not ($ollamaListeners | Where-Object { $_ -in @("0.0.0.0", "::") })) {
-        $ollamaLoopbackOnly = $true
-        Write-Host "[1/5] Ollama is bound to loopback only ($($ollamaListeners -join ', ')); restarting on 0.0.0.0:11434 for Docker/WSL2..." -ForegroundColor Yellow
+        $ollamaNeedsBindRestart = $true
+        Write-Host "[1/5] Ollama is bound to loopback only ($($ollamaListeners -join ', ')); restarting on ${backendBind}:11434 for Docker/WSL2..." -ForegroundColor Yellow
         Get-Process -Name "ollama", "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 1
     }
 }
-    if (-not $ollamaRunning -or $ollamaLoopbackOnly) {
-    if (-not $ollamaLoopbackOnly) { Write-Host "[1/5] Starting Ollama server..." -ForegroundColor Yellow }
-    $ok = Start-OllamaHost -TimeoutSeconds 30 -Restart:$ollamaLoopbackOnly
-    if ($ok) { Write-Host "      [OK] Ollama ready (0.0.0.0:11434)" -ForegroundColor Green }
+if (-not $ollamaRunning -or $ollamaNeedsBindRestart) {
+    if (-not $ollamaNeedsBindRestart) { Write-Host "[1/5] Starting Ollama server (${backendBind}:11434)..." -ForegroundColor Yellow }
+    $ok = Start-OllamaHost -RootDir $RootDir -BindAddress $backendBind -TimeoutSeconds 30 -Restart:$ollamaNeedsBindRestart
+    if ($ok) { Write-Host "      [OK] Ollama ready (${backendBind}:11434)" -ForegroundColor Green }
     else     { Write-Host "      [WARN] Ollama is not responding yet on port 11434" -ForegroundColor Red }
 } else {
-    Write-Host "[1/5] Ollama is already running (0.0.0.0:11434)" -ForegroundColor Green
+    Write-Host "[1/5] Ollama is already running (${backendBind}:11434)" -ForegroundColor Green
 }
 
 # Compute llama-server API key hash once for both Step [2/5] (llama-server) and Step [5/5] (ComfyUI)
@@ -110,7 +117,7 @@ if ($heavyLlmEnabled) {
         if (-not $llamaUp) {
             Write-Host "[2/5] Starting llama-server router (port 8085, 0 MiB idle VRAM)..." -ForegroundColor Yellow
             try {
-                & $llamaLauncher -Silent -ApiKey $secrets["LLAMA_SERVER_API_KEY"]
+                & $llamaLauncher -Silent -ApiKey $secrets["LLAMA_SERVER_API_KEY"] -BindAddress $backendBind -AcceptUnprotectedBackends:$AcceptUnprotectedBackends
                 Write-Utf8NoBomLf -Path $llamaRouterKeyHashFile -Content "$curLlamaKeyHash`n"
             } catch {
                 Write-Host "      [WARN] llama-server skipped: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -324,11 +331,12 @@ if ($mediaEnabled) {
         $comfyRunning = Test-HttpOk "http://127.0.0.1:8188/system_stats"
     }
     if (-not $comfyRunning) {
-        $comfyFlags = if ($envMap.ContainsKey("COMFYUI_FLAGS") -and -not [string]::IsNullOrWhiteSpace($envMap["COMFYUI_FLAGS"])) {
+        $rawComfyFlags = if ($envMap.ContainsKey("COMFYUI_FLAGS") -and -not [string]::IsNullOrWhiteSpace($envMap["COMFYUI_FLAGS"])) {
             $envMap["COMFYUI_FLAGS"]
         } else {
-            "--listen 0.0.0.0 --port 8188 --reserve-vram 0.4 --use-sage-attention --preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
+            "--port 8188 --reserve-vram 0.4 --use-sage-attention --preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
         }
+        $comfyFlags = Set-ComfyListenFlag -Flags $rawComfyFlags -BindAddress $backendBind
         Write-Host "[5/5] Starting native ComfyUI (port 8188)..." -ForegroundColor Yellow
         $py = Join-Path $comfyDir ".venv\Scripts\python.exe"
         $comfyMain = Join-Path $comfyDir "main.py"

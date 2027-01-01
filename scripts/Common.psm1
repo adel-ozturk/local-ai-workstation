@@ -359,8 +359,288 @@ function Get-BlockedModuleNames {
     return @($BlockedObj.PSObject.Properties.Name)
 }
 
+function Get-StoredBackendBind {
+    param(
+        [string]$RootDir = ""
+    )
+    if (-not [string]::IsNullOrWhiteSpace($RootDir)) {
+        $cfgPath = Join-Path $RootDir "stack.config.json"
+        if (Test-Path -LiteralPath $cfgPath) {
+            try {
+                $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($cfg.PSObject.Properties["backend_bind"] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.backend_bind)) {
+                    $val = ([string]$cfg.backend_bind).Trim()
+                    if ($val -in @("127.0.0.1", "0.0.0.0")) {
+                        return $val
+                    }
+                }
+            } catch {}
+        }
+    }
+    return "127.0.0.1"
+}
+
+function Set-ComfyListenFlag {
+    param(
+        [string]$Flags = "",
+        [string]$BindAddress = "127.0.0.1"
+    )
+    $trimmed = if ($null -eq $Flags) { "" } else { $Flags.Trim() }
+    if ($trimmed -match '(?i)(?:^|\s)--listen\s+\S+') {
+        return ([regex]::Replace($trimmed, '(?i)(^|\s)--listen\s+\S+', "`$1--listen $BindAddress")).Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        return "--listen $BindAddress"
+    }
+    return "--listen $BindAddress $trimmed"
+}
+
+function Test-BackendFirewallRules {
+    param(
+        [scriptblock]$CheckRulesScriptBlock = $null
+    )
+    if ($null -ne $CheckRulesScriptBlock) {
+        return [bool](& $CheckRulesScriptBlock)
+    }
+    $rules = @(Get-NetFirewallRule -DisplayName 'AI-Stack:*' -ErrorAction SilentlyContinue | Where-Object {
+        $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' -and $_.Enabled -eq 'True'
+    })
+    if ($rules.Count -eq 0) {
+        return $false
+    }
+    foreach ($port in @('11434', '8188', '8085')) {
+        $matched = $false
+        foreach ($r in $rules) {
+            if ($r.DisplayName -like "*$port*") {
+                $matched = $true
+                break
+            }
+            $pf = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue
+            if ($pf -and ($pf.LocalPort -contains $port)) {
+                $matched = $true
+                break
+            }
+        }
+        if (-not $matched) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Test-DockerLoopbackReachable {
+    param(
+        [string]$CaddyImage = "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
+        [scriptblock]$ProbeScriptBlock = $null
+    )
+    if ($null -ne $ProbeScriptBlock) {
+        return [bool](& $ProbeScriptBlock)
+    }
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        return $false
+    }
+    $listener = $null
+    $rs = $null
+    $ps = $null
+    try {
+        $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $port = $listener.LocalEndpoint.Port
+
+        $rs = [runspacefactory]::CreateRunspace()
+        $rs.Open()
+        $ps = [powershell]::Create()
+        $ps.Runspace = $rs
+        [void]$ps.AddScript({
+            param($tcpListener)
+            try {
+                $deadline = [DateTime]::UtcNow.AddSeconds(6)
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    if ($tcpListener.Pending()) {
+                        $client = $tcpListener.AcceptTcpClient()
+                        try {
+                            $stream = $client.GetStream()
+                            $buf = New-Object byte[] 1024
+                            if ($stream.DataAvailable) { [void]$stream.Read($buf, 0, $buf.Length) }
+                            $resp = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 2`r`nConnection: close`r`n`r`nOK")
+                            $stream.Write($resp, 0, $resp.Length)
+                            $stream.Flush()
+                        } finally {
+                            $client.Close()
+                        }
+                        break
+                    }
+                    Start-Sleep -Milliseconds 50
+                }
+            } catch {}
+        }).AddArgument($listener)
+        $async = $ps.BeginInvoke()
+
+        $out = & docker run --rm --add-host=host.docker.internal:host-gateway $CaddyImage wget -qO- -T 3 "http://host.docker.internal:$port" 2>$null
+        $ok = ($LASTEXITCODE -eq 0) -and (($out -join "").Trim() -eq "OK")
+        try { $ps.EndInvoke($async) | Out-Null } catch {}
+        return $ok
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $listener) { try { $listener.Stop() } catch {} }
+        if ($null -ne $ps) { try { $ps.Dispose() } catch {} }
+        if ($null -ne $rs) { try { $rs.Close(); $rs.Dispose() } catch {} }
+    }
+}
+
+function Get-BackendBindAddress {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RootDir,
+
+        [switch]$SkipFirewall,
+
+        [switch]$AcceptUnprotectedBackends,
+
+        [scriptblock]$ProbeScriptBlock = $null,
+
+        [scriptblock]$CheckRulesScriptBlock = $null
+    )
+    $loopbackOk = Test-DockerLoopbackReachable -ProbeScriptBlock $ProbeScriptBlock
+    $bind = "127.0.0.1"
+    if ($loopbackOk) {
+        $bind = "127.0.0.1"
+    } elseif ($SkipFirewall -and (-not $AcceptUnprotectedBackends)) {
+        Write-Host "[WARN] Docker loopback probe failed, but -SkipFirewall is set without -AcceptUnprotectedBackends; keeping backend_bind=127.0.0.1." -ForegroundColor Yellow
+        $bind = "127.0.0.1"
+    } else {
+        if (-not $AcceptUnprotectedBackends) {
+            $fwOk = Test-BackendFirewallRules -CheckRulesScriptBlock $CheckRulesScriptBlock
+            if (-not $fwOk) {
+                throw "Refusing to bind backends (Ollama 11434, ComfyUI 8188, llama-server 8085) to 0.0.0.0 because AI-Stack:* Windows Firewall block rules for ports 11434, 8188, and 8085 are not present. Run scripts\harden_firewall.ps1 as Administrator first (or pass -AcceptUnprotectedBackends to override)."
+            }
+        }
+        $bind = "0.0.0.0"
+    }
+
+    $cfgPath = Join-Path $RootDir "stack.config.json"
+    if (Test-Path -LiteralPath $cfgPath) {
+        try {
+            $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $cfg | Add-Member -NotePropertyName "backend_bind" -NotePropertyValue $bind -Force
+            if ($cfg.PSObject.Properties["comfyui_flags"] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.comfyui_flags)) {
+                $cfg.comfyui_flags = Set-ComfyListenFlag -Flags ([string]$cfg.comfyui_flags) -BindAddress $bind
+            }
+            Write-Utf8NoBomLf -Path $cfgPath -Content (($cfg | ConvertTo-Json -Depth 6) + "`n")
+        } catch {}
+    }
+    $paths = Resolve-AiStackPaths -RootDir $RootDir
+    if (Test-Path -LiteralPath $paths.EnvFile) {
+        try {
+            $rawEnv = Get-Content -LiteralPath $paths.EnvFile -Raw -Encoding UTF8
+            if ($rawEnv -match '(?m)^COMFYUI_FLAGS=(.+)$') {
+                $updatedFlags = Set-ComfyListenFlag -Flags $Matches[1].Trim() -BindAddress $bind
+                $rawEnv = [regex]::Replace($rawEnv, '(?m)^COMFYUI_FLAGS=.*$', "COMFYUI_FLAGS=$updatedFlags")
+                Write-Utf8NoBomLf -Path $paths.EnvFile -Content $rawEnv
+            }
+        } catch {}
+    }
+    return $bind
+}
+
+function Set-OllamaHostConfig {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RootDir,
+
+        [string]$BindAddress = "",
+
+        [int]$OllamaContextLength = 16384,
+
+        [int]$OllamaMaxLoadedModels = 2,
+
+        [switch]$ForceMoveOllamaModels,
+
+        [switch]$DryRun,
+
+        [switch]$SkipRestart,
+
+        [scriptblock]$EnvSetterScriptBlock = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($BindAddress)) {
+        $BindAddress = Get-StoredBackendBind -RootDir $RootDir
+    }
+    $existingModelsEnv = [Environment]::GetEnvironmentVariable("OLLAMA_MODELS", "User")
+    $defaultUserOllamaModels = Join-Path $env:USERPROFILE ".ollama\models"
+    $defaultManifestsDir = Join-Path $defaultUserOllamaModels "manifests"
+    $hasDefaultModels = (Test-Path -LiteralPath $defaultManifestsDir) -and (@(Get-ChildItem -LiteralPath $defaultManifestsDir -Recurse -File -ErrorAction SilentlyContinue).Count -gt 0)
+
+    $targetModelsDir = if (-not $ForceMoveOllamaModels -and -not [string]::IsNullOrWhiteSpace($existingModelsEnv) -and (Test-Path -LiteralPath $existingModelsEnv)) {
+        $existingModelsEnv
+    } elseif (-not $ForceMoveOllamaModels -and $hasDefaultModels) {
+        Write-Host "[INFO] Preserving existing Ollama models in $defaultUserOllamaModels (pass -ForceMoveOllamaModels to relocate)." -ForegroundColor DarkCyan
+        $defaultUserOllamaModels
+    } else {
+        Join-Path $RootDir "ollama\models"
+    }
+
+    $ollamaVars = [ordered]@{
+        OLLAMA_HOST              = "${BindAddress}:11434"
+        OLLAMA_MODELS            = $targetModelsDir
+        OLLAMA_FLASH_ATTENTION   = "1"
+        OLLAMA_KV_CACHE_TYPE     = "q8_0"
+        OLLAMA_GPU_OVERHEAD      = "268435456"
+        OLLAMA_CONTEXT_LENGTH    = "$OllamaContextLength"
+        OLLAMA_MAX_LOADED_MODELS = "$OllamaMaxLoadedModels"
+        OLLAMA_NUM_PARALLEL      = "1"
+        OLLAMA_KEEP_ALIVE        = "15m"
+        OLLAMA_NOHISTORY         = "1"
+    }
+
+    if ($DryRun) {
+        Write-Host "[DRY-RUN] Would set OLLAMA_* User env vars (OLLAMA_HOST=${BindAddress}:11434, OLLAMA_MODELS=$targetModelsDir, CTX=$OllamaContextLength, MAX_LOADED=$OllamaMaxLoadedModels)" -ForegroundColor DarkCyan
+        return $ollamaVars
+    }
+
+    # Back up original OLLAMA_* User env vars once before the first change (for clean restore on uninstall)
+    $backupPath = Join-Path $RootDir "state\ollama-env-backup.json"
+    if (-not (Test-Path -LiteralPath $backupPath)) {
+        $origMap = [ordered]@{}
+        foreach ($k in $ollamaVars.Keys) {
+            $curVal = [Environment]::GetEnvironmentVariable($k, "User")
+            $origMap[$k] = [ordered]@{
+                was_set = ($null -ne $curVal)
+                value   = $curVal
+            }
+        }
+        $backupObj = [ordered]@{
+            schema_version = 1
+            created_at     = (Get-Date -Format "o")
+            vars           = $origMap
+        }
+        Write-Utf8NoBomLf -Path $backupPath -Content (($backupObj | ConvertTo-Json -Depth 5) + "`n")
+    }
+
+    foreach ($k in $ollamaVars.Keys) {
+        if ($null -ne $EnvSetterScriptBlock) {
+            & $EnvSetterScriptBlock $k $ollamaVars[$k]
+        } else {
+            [Environment]::SetEnvironmentVariable($k, $ollamaVars[$k], "User")
+        }
+    }
+    Write-Host "[OK] Configured OLLAMA_* User env vars (OLLAMA_HOST=${BindAddress}:11434, OLLAMA_MODELS=$targetModelsDir)" -ForegroundColor Green
+
+    if (-not $SkipRestart) {
+        $ollamaUp = Start-OllamaHost -RootDir $RootDir -BindAddress $BindAddress -ExtraEnv $ollamaVars -TimeoutSeconds 30 -Restart
+        if ($ollamaUp) {
+            Write-Host "[OK] Ollama restarted with updated env (${BindAddress}:11434, models=$targetModelsDir)" -ForegroundColor Green
+        } else {
+            Write-Host "[WARN] Ollama did not respond on 127.0.0.1:11434 within 30s; Start-AI-Stack.ps1 will retry." -ForegroundColor Yellow
+        }
+    }
+    return $ollamaVars
+}
+
 function Start-OllamaHost {
     param(
+        [string]$RootDir = "",
+        [string]$BindAddress = "",
         [hashtable]$ExtraEnv = @{},
         [int]$TimeoutSeconds = 30,
         [switch]$Restart
@@ -387,7 +667,8 @@ function Start-OllamaHost {
         }
     }
     if (-not $launchEnv.ContainsKey("OLLAMA_HOST") -or [string]::IsNullOrWhiteSpace($launchEnv["OLLAMA_HOST"])) {
-        $launchEnv["OLLAMA_HOST"] = "0.0.0.0:11434"
+        $resolvedBind = if (-not [string]::IsNullOrWhiteSpace($BindAddress)) { $BindAddress } else { Get-StoredBackendBind -RootDir $RootDir }
+        $launchEnv["OLLAMA_HOST"] = "${resolvedBind}:11434"
     }
     $ollamaApp = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
         Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama app.exe"
@@ -460,4 +741,4 @@ function Stop-ComfyUiProcess {
     return @($pids)
 }
 
-Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess
+Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess

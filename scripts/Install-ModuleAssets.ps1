@@ -467,7 +467,8 @@ if (-not $DryRun) {
                 }
                 if (-not $sageOk) {
                     Write-Host "[WARN] sageattention smoke test failed; disabling --use-sage-attention in .env and stack.config.json so ComfyUI uses PyTorch SDPA." -ForegroundColor Yellow
-                    $safeComfyFlags = "--listen 0.0.0.0 --port 8188 --reserve-vram 0.4 --preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
+                    $storedBind = Get-StoredBackendBind -RootDir $RootDir
+                    $safeComfyFlags = "--listen $storedBind --port 8188 --reserve-vram 0.4 --preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
                     if (Test-Path -LiteralPath $paths.EnvFile) {
                         $rawEnv = Get-Content -LiteralPath $paths.EnvFile -Raw -Encoding UTF8
                         if ($rawEnv -match '(?m)^COMFYUI_FLAGS=') {

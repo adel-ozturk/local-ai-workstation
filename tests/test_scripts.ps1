@@ -462,6 +462,52 @@ if (Test-Path -LiteralPath $initPath) {
 $fwRaw = Get-Content -LiteralPath $fwPath -Raw -Encoding UTF8
 Assert-True (($fwRaw -match "172\.16\.0\.0/12") -and ($fwRaw -match "InterfaceAlias") -and ($fwRaw -match "RemoteAccess")) "harden_firewall.ps1 preserves full WSL2 NAT pool while pinning Allow rules to vEthernet*"
 
+# 12. WP1: backend bind address, firewall guard, step order, and prereq isolation
+$wp1Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("ai_wp1_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path (Join-Path $wp1Dir "docker") -Force | Out-Null
+try {
+    @{ tier = "T3"; modules = @("core", "media"); comfyui_flags = "--listen 127.0.0.1 --port 8188" } |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $wp1Dir "stack.config.json") -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $wp1Dir "docker\.env") -Value "COMFYUI_FLAGS=--listen 127.0.0.1 --port 8188`n" -Encoding UTF8
+
+    # Probe succeeds -> loopback chosen and stored
+    $bLoop = Get-BackendBindAddress -RootDir $wp1Dir -ProbeScriptBlock { $true } -CheckRulesScriptBlock { $false }
+    Assert-True ($bLoop -eq "127.0.0.1") "WP1: Get-BackendBindAddress chooses 127.0.0.1 when loopback probe succeeds"
+    Assert-True ((Get-StoredBackendBind -RootDir $wp1Dir) -eq "127.0.0.1") "WP1: backend_bind=127.0.0.1 persisted in stack.config.json"
+
+    # Probe fails + no firewall rules -> 0.0.0.0 refused
+    $refused = $false
+    try {
+        [void](Get-BackendBindAddress -RootDir $wp1Dir -ProbeScriptBlock { $false } -CheckRulesScriptBlock { $false })
+    } catch {
+        $refused = ($_.Exception.Message -like "*0.0.0.0*")
+    }
+    Assert-True $refused "WP1: Get-BackendBindAddress refuses 0.0.0.0 when firewall rules are missing"
+
+    # Probe fails + -SkipFirewall (no -AcceptUnprotectedBackends) -> stays on loopback
+    $bSkip = Get-BackendBindAddress -RootDir $wp1Dir -SkipFirewall -ProbeScriptBlock { $false } -CheckRulesScriptBlock { $false }
+    Assert-True ($bSkip -eq "127.0.0.1") "WP1: -SkipFirewall stays on 127.0.0.1 without -AcceptUnprotectedBackends"
+
+    # Probe fails + firewall rules present -> 0.0.0.0 allowed and updates ComfyUI listen flag
+    $bAll = Get-BackendBindAddress -RootDir $wp1Dir -ProbeScriptBlock { $false } -CheckRulesScriptBlock { $true }
+    Assert-True ($bAll -eq "0.0.0.0") "WP1: Get-BackendBindAddress allows 0.0.0.0 when firewall rules exist"
+    $envAfter = Read-DotEnvFile -EnvPath (Join-Path $wp1Dir "docker\.env")
+    Assert-True ($envAfter["COMFYUI_FLAGS"] -like "*--listen 0.0.0.0*") "WP1: Get-BackendBindAddress updates COMFYUI_FLAGS --listen to stored bind"
+
+    # Install-Prereqs.ps1 must not set OLLAMA_HOST
+    $prereqRaw = Get-Content -LiteralPath (Join-Path $repoRoot "scripts\Install-Prereqs.ps1") -Raw -Encoding UTF8
+    Assert-True (($prereqRaw -notmatch 'SetEnvironmentVariable.*OLLAMA_HOST') -and ($prereqRaw -notmatch 'Start-OllamaHost')) "WP1: Install-Prereqs.ps1 never modifies OLLAMA_HOST or restarts Ollama"
+
+    # Setup-AI-Workstation.ps1 apply order: firewall ([4/7]) before Ollama ([5/7]) and assets ([6/7])
+    $setupRaw = Get-Content -LiteralPath (Join-Path $repoRoot "scripts\Setup-AI-Workstation.ps1") -Raw -Encoding UTF8
+    $idxFw = $setupRaw.IndexOf("[4/7] Checking Windows Firewall")
+    $idxOl = $setupRaw.IndexOf("[5/7] Choosing backend bind address")
+    $idxAs = $setupRaw.IndexOf("[6/7] Downloading/installing module assets")
+    Assert-True ($idxFw -gt 0 -and $idxOl -gt $idxFw -and $idxAs -gt $idxOl) "WP1: Setup-AI-Workstation -Phase apply runs Firewall -> Bind/Ollama -> Assets"
+} finally {
+    Remove-Item -LiteralPath $wp1Dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1

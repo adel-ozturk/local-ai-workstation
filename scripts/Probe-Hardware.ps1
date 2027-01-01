@@ -117,7 +117,7 @@ function Get-RecommendedTier {
         $voiceModel = "gemma4-voice:e4b"
         $pipelines = @("z-image-gguf", "chroma")
         $sageFlag = if ($useSage) { "--use-sage-attention " } else { "" }
-        $comfyFlags = "--listen 0.0.0.0 --port 8188 --lowvram --reserve-vram 0.6 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
+        $comfyFlags = "--listen 127.0.0.1 --port 8188 --lowvram --reserve-vram 0.6 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
         $recModules = @("core", "rag", "search", "voice", "media")
         $blocked["heavy-llm"] = "8 GB VRAM cannot hold qwen4-35b-a3b without OOM; requires 12 GB+ VRAM and 32 GB+ RAM."
     } elseif ($VramMiB -lt 15000) {
@@ -128,7 +128,7 @@ function Get-RecommendedTier {
         $maxLoaded = 2
         $voiceModel = "gemma4-voice:e4b"
         $sageFlag = if ($useSage) { "--use-sage-attention " } else { "" }
-        $comfyFlags = "--listen 0.0.0.0 --port 8188 --reserve-vram 0.4 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
+        $comfyFlags = "--listen 127.0.0.1 --port 8188 --reserve-vram 0.4 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
         if ($RamGiB -ge 30) {
             $pipelines = @("z-image", "chroma", "qwen-edit", "wan-video")
             $recModules = @("core", "rag", "search", "heavy-llm", "voice", "media", "sandbox")
@@ -148,7 +148,7 @@ function Get-RecommendedTier {
         $maxLoaded = 2
         $voiceModel = "gemma4-voice:e4b"
         $sageFlag = if ($useSage) { "--use-sage-attention " } else { "" }
-        $comfyFlags = "--listen 0.0.0.0 --port 8188 --reserve-vram 0.4 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
+        $comfyFlags = "--listen 127.0.0.1 --port 8188 --reserve-vram 0.4 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
         if ($RamGiB -ge 30) {
             $pipelines = @("z-image", "chroma", "qwen-edit", "wan-video")
             $recModules = @("core", "rag", "search", "heavy-llm", "voice", "media", "sandbox")
@@ -165,7 +165,7 @@ function Get-RecommendedTier {
         $maxLoaded = 2
         $voiceModel = "gemma4-voice:e4b"
         $sageFlag = if ($useSage) { "--use-sage-attention " } else { "" }
-        $comfyFlags = "--listen 0.0.0.0 --port 8188 --reserve-vram 0.4 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
+        $comfyFlags = "--listen 127.0.0.1 --port 8188 --reserve-vram 0.4 ${sageFlag}--preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
         if ($RamGiB -ge 30) {
             $pipelines = @("z-image", "chroma", "qwen-edit", "wan-video")
             $recModules = @("core", "rag", "search", "heavy-llm", "voice", "media", "sandbox")
