@@ -14,6 +14,7 @@ def tts_mod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("PIPER_MODELS_DIR", str(tmp_path))
     mod = load_project_module("tts_router_app_test", "docker/tts-router/app.py")
     mod.MODELS_DIR = tmp_path
+    mod.reset_language_memory()
     return mod
 
 
@@ -24,11 +25,35 @@ def tts_mod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ("Hello, can you help me check this file today?", "en"),
         ("Merhaba, bugün nasılsın? Çok güzel görünüyor.", "tr"),
         ("Güzel günler", "tr"),
-        ("Okay", "de"),
+        ("Was machst du am Wochenende?", "de"),
+        ("Ich will am Montag los.", "de"),
+        ("Alles klar.", "de"),
+        ("Absolutely!", "en"),
+        ("Perfect.", "en"),
+        ("Let's start.", "en"),
+        ("Exactly.", "en"),
+        ("Peki.", "tr"),
+        ("Maalesef olmaz.", "tr"),
     ],
 )
 def test_detect_language(tts_mod, text: str, expected: str):
+    tts_mod.reset_language_memory()
     assert tts_mod.detect_language(text) == expected
+
+
+def test_detect_language_short_memory_and_ordered_fallback(tts_mod, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("VOICE_LANGUAGES", "en,de,tr")
+    tts_mod.reset_language_memory()
+    # Short text with no prior memory falls back to first language in VOICE_LANGUAGES
+    assert tts_mod.detect_language("OK.") == "en"
+
+    monkeypatch.setenv("VOICE_LANGUAGES", "de,en,tr")
+    tts_mod.reset_language_memory()
+    assert tts_mod.detect_language("OK.") == "de"
+
+    # After a confident English sentence, "OK." stays English
+    assert tts_mod.detect_language("Let's start with the first step.") == "en"
+    assert tts_mod.detect_language("OK.") == "en"
 
 
 def test_resolve_target_explicit_aliases_and_auto(tts_mod):

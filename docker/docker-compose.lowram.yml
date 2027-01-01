@@ -7,5 +7,7 @@ services:
     mem_limit: 768m
   tts-router:
     mem_limit: 512m
+    environment:
+      - MAX_CACHED_PIPER_VOICES=2
   jupyter:
     mem_limit: 512m

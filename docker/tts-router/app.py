@@ -4,9 +4,9 @@ import io
 import json
 import logging
 import os
-import re
 import subprocess
 import threading
+import time
 import wave
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Response
+from lingua import IsoCode639_1, Language, LanguageDetector, LanguageDetectorBuilder
 from pydantic import BaseModel, Field
 
 try:
@@ -74,61 +75,6 @@ CATALOG_VOICES: list[dict[str, str]] = [
     {"id": "bm_george", "name": "English - George (Male, UK, Kokoro)"},
 ]
 
-# Unambiguous language-specific characters.
-DE_UNIQUE_RE = re.compile(r"[äÄß]")
-TR_UNIQUE_RE = re.compile(r"[ğĞşŞıİ]")
-TR_SOFT_RE = re.compile(r"[çÇ]")
-SHARED_DE_TR_RE = re.compile(r"[öÖüÜ]")
-WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
-
-DE_WORDS = {
-    "der", "die", "das", "und", "ist", "nicht", "ich", "ein", "eine", "einen",
-    "einem", "einer", "mit", "fuer", "für", "auf", "den", "dem", "des", "von",
-    "zu", "im", "als", "auch", "es", "an", "werden", "aus", "er", "hat",
-    "dass", "sie", "nach", "wird", "bei", "um", "sind", "noch", "wie",
-    "zum", "zur", "kann", "aber", "vor", "bis", "mehr", "durch", "man", "sein",
-    "wurde", "wir", "du", "dir", "dich", "euch", "hier", "bitte", "danke",
-    "hallo", "oder", "wenn", "weil", "dann", "doch", "schon", "sehr", "gut",
-    "ja", "nein", "welche", "dieser", "diese", "dieses", "gibt", "habe", "haben",
-    "machen", "soll", "sollte", "bild", "sprache", "datei", "keine", "kein",
-    "immer", "wieder", "jetzt", "heute", "warum", "morgen", "guten", "abend",
-    "stimme", "fragen", "hilfe", "können", "möchte", "würde", "über", "schön",
-    "bin", "bist", "seid", "mein", "meine", "dein", "deine", "ihr", "ihre",
-}
-
-EN_WORDS = {
-    "the", "and", "is", "are", "am", "was", "were", "have", "has", "had", "that",
-    "this", "with", "for", "you", "your", "from", "they", "them", "their", "will",
-    "would", "could", "should", "can", "not", "but", "what", "when", "where",
-    "which", "who", "how", "there", "here", "about", "into", "than", "then",
-    "also", "just", "only", "some", "more", "very", "please", "hello", "hi",
-    "hey", "thanks", "thank", "yes", "no", "because", "while", "between",
-    "through", "using", "code", "file", "image", "model", "does", "did", "been",
-    "being", "its", "it", "our", "out", "over", "under", "again", "any", "good",
-    "morning", "evening", "voice", "help", "today", "tomorrow", "want", "like",
-    "i", "my", "me", "we", "us", "he", "she", "him", "her", "to", "of", "at",
-    "on", "be", "do", "if", "or", "by", "as", "sure", "great", "welcome", "sorry",
-    "now", "all", "one", "two", "know", "think", "make", "get", "see", "time",
-}
-
-TR_WORDS = {
-    "bir", "ve", "bu", "için", "icin", "ile", "ben", "sen", "biz", "siz", "onlar",
-    "nasıl", "nasil", "nasılsın", "nasilsin", "merhaba", "selam", "teşekkür",
-    "tesekkur", "teşekkürler", "tesekkurler", "sağol", "sagol", "evet", "hayır",
-    "hayir", "ne", "var", "yok", "gibi", "daha", "çok", "cok", "ama", "fakat",
-    "değil", "degil", "olarak", "olan", "sonra", "önce", "once", "kadar", "şimdi",
-    "simdi", "burada", "orada", "lütfen", "lutfen", "tamam", "güzel", "guzel",
-    "büyük", "buyuk", "küçük", "kucuk", "neden", "niye", "nerede", "kim", "hangi",
-    "seni", "beni", "bana", "sana", "bize", "size", "olur", "oldu", "olsun", "yap",
-    "yapmak", "istiyorum", "yardım", "yardim", "günaydın", "gunaydin", "iyi",
-    "akşamlar", "aksamlar", "geceler", "günler", "gunler", "hoş", "hos", "geldin",
-    "geldiniz", "görüşürüz", "gorusuruz", "türkçe", "turkce", "almanca", "ingilizce",
-    "konuş", "konus", "anlat", "söyle", "soyle", "mı", "mi", "mu", "mü", "da", "de",
-    "veya", "ya", "hem", "her", "hiç", "hic", "şey", "sey", "zaman", "bugün", "bugun",
-    "yarın", "yarin", "dün", "dun", "evde", "iş", "ses", "kadın", "kadin", "dil",
-    "harika", "mükemmel", "mukemmel", "tabii", "elbette", "anlıyorum", "anliyorum",
-}
-
 VOICE_ALIASES: dict[str, str] = {
     "auto_female": "auto",
     "de": "lila",
@@ -160,15 +106,59 @@ _EXTRA_VOICES_CACHE: tuple[tuple[Path, int, int] | None, dict[str, tuple[str, st
     [],
 )
 
+_DETECTOR_LOCK = threading.Lock()
+_DETECTOR_CACHE: dict[tuple[str, ...], LanguageDetector] = {}
+_LANG_MEMORY_LOCK = threading.Lock()
+_LAST_DETECTED_LANG: tuple[str, float] | None = None
+LANG_MEMORY_TTL_SECONDS = 60.0
+MIN_LETTERS_FOR_DETECTION = 4
+MIN_CONFIDENCE_MARGIN = 0.002
+
+
+def reset_language_memory() -> None:
+    """Clear the shared 60-second short-term language memory."""
+    global _LAST_DETECTED_LANG
+    with _LANG_MEMORY_LOCK:
+        _LAST_DETECTED_LANG = None
+
 
 def _filter_available_enabled() -> bool:
     return os.environ.get("TTS_FILTER_AVAILABLE_VOICES", "false").strip().lower() in ("1", "true", "yes")
 
 
-def _enabled_voice_languages() -> set[str]:
+def _enabled_voice_languages() -> list[str]:
+    """Return enabled language codes in the exact order specified by VOICE_LANGUAGES."""
     raw = os.environ.get("VOICE_LANGUAGES", "de,en,tr")
-    langs = {item.strip().lower() for item in raw.split(",") if item.strip()}
-    return langs or {"de", "en", "tr"}
+    ordered: list[str] = []
+    for item in raw.split(","):
+        code = item.strip().lower()
+        if code and code not in ordered:
+            ordered.append(code)
+    return ordered or ["de", "en", "tr"]
+
+
+def _code_to_lingua(code: str) -> Language | None:
+    iso = getattr(IsoCode639_1, code.upper(), None)
+    if iso is None:
+        return None
+    try:
+        return Language.from_iso_code_639_1(iso)
+    except Exception:
+        return None
+
+
+def _get_language_detector(enabled_langs: list[str]) -> LanguageDetector | None:
+    key = tuple(enabled_langs)
+    with _DETECTOR_LOCK:
+        if key in _DETECTOR_CACHE:
+            return _DETECTOR_CACHE[key]
+        lingua_langs = [lang for code in enabled_langs if (lang := _code_to_lingua(code)) is not None]
+        if len(lingua_langs) < 2:
+            return None
+        # Standard mode (not low-accuracy mode) for accurate short-utterance detection.
+        detector = LanguageDetectorBuilder.from_languages(*lingua_langs).build()
+        _DETECTOR_CACHE[key] = detector
+        return detector
 
 
 def _load_extra_voices() -> tuple[dict[str, tuple[str, str]], list[dict[str, str]]]:
@@ -270,7 +260,7 @@ def _has_piper_model(model_file: str) -> bool:
 def _first_installed_piper(
     all_piper: dict[str, tuple[str, str]],
     preferred_lang: str,
-    enabled_langs: set[str],
+    enabled_langs: list[str],
 ) -> tuple[str, str, str, str] | None:
     for vid, (mfile, mlang) in all_piper.items():
         if mlang == preferred_lang and _has_piper_model(mfile):
@@ -316,6 +306,9 @@ def _preload_default_voices() -> None:
 async def _lifespan(fastapi_app: FastAPI):
     client = httpx.AsyncClient(timeout=120.0, trust_env=False)
     fastapi_app.state.http_client = client
+    enabled = _enabled_voice_languages()
+    if len(enabled) > 1:
+        _get_language_detector(enabled)
     threading.Thread(target=_preload_default_voices, daemon=True).start()
     try:
         yield
@@ -324,15 +317,6 @@ async def _lifespan(fastapi_app: FastAPI):
 
 
 app = FastAPI(title="Local Multi-Voice TTS Router", lifespan=_lifespan)
-
-EXTRA_LANG_WORDS: dict[str, set[str]] = {
-    "fr": {"bonjour", "merci", "comment", "vous", "avec", "pour", "dans", "les", "des", "une", "est", "sont", "tout", "monde", "oui", "non", "très", "bien", "allez"},
-    "es": {"hola", "gracias", "como", "cómo", "está", "para", "con", "los", "las", "una", "por", "que", "qué", "pero", "todo", "mundo", "bien", "buenos", "días"},
-    "it": {"ciao", "grazie", "come", "stai", "con", "per", "gli", "una", "che", "sono", "tutto", "mondo", "buongiorno", "molto", "bene"},
-    "pl": {"cześć", "dziękuję", "jak", "się", "jest", "nie", "tak", "dla", "oraz", "wszystko", "bardzo", "dobrze", "dzień", "dobry"},
-    "nl": {"hallo", "bedankt", "hoe", "gaat", "het", "met", "een", "van", "voor", "zijn", "niet", "goed", "wereld", "dank"},
-    "pt": {"olá", "obrigado", "obrigada", "como", "está", "para", "com", "uma", "que", "tudo", "mundo", "bom", "dia", "muito", "bem"},
-}
 
 
 AUTO_VOICE_PREFS: dict[str, dict[str, Any]] = {
@@ -357,61 +341,46 @@ AUTO_VOICE_PREFS: dict[str, dict[str, Any]] = {
 }
 
 
+def _fallback_language(enabled: list[str]) -> str:
+    now = time.monotonic()
+    with _LANG_MEMORY_LOCK:
+        if _LAST_DETECTED_LANG is not None:
+            lang, ts = _LAST_DETECTED_LANG
+            if lang in enabled and (now - ts) <= LANG_MEMORY_TTL_SECONDS:
+                return lang
+    return enabled[0]
+
+
 def detect_language(text: str) -> str:
+    global _LAST_DETECTED_LANG
     enabled = _enabled_voice_languages()
-    de_enabled = "de" in enabled
-    en_enabled = "en" in enabled
-    tr_enabled = "tr" in enabled
-
-    de_score = float(len(DE_UNIQUE_RE.findall(text)) * 4) if de_enabled else 0.0
-    tr_score = float(len(TR_UNIQUE_RE.findall(text)) * 4 + len(TR_SOFT_RE.findall(text)) * 2) if tr_enabled else 0.0
-    en_score = 0.0
-    extra_scores: dict[str, float] = {k: 0.0 for k in EXTRA_LANG_WORDS if k in enabled}
-
-    if de_enabled or tr_enabled:
-        shared_hits = len(SHARED_DE_TR_RE.findall(text))
-        if shared_hits:
-            if de_enabled:
-                de_score += shared_hits * 0.5
-            if tr_enabled:
-                tr_score += shared_hits * 0.5
-
-    for w in WORD_RE.findall(text):
-        norm = w.lower().replace("\u0307", "")
-        if de_enabled and norm in DE_WORDS:
-            de_score += 1.0
-        if en_enabled and norm in EN_WORDS:
-            en_score += 1.0
-        if tr_enabled and norm in TR_WORDS:
-            tr_score += 1.0
-        for code in extra_scores:
-            if norm in EXTRA_LANG_WORDS[code]:
-                extra_scores[code] += 1.0
-
-    best_extra_lang = ""
-    best_extra_score = 0.0
-    for code, sc in extra_scores.items():
-        if sc > best_extra_score:
-            best_extra_lang = code
-            best_extra_score = sc
-
-    if best_extra_score > 0 and best_extra_score >= max(de_score, en_score, tr_score):
-        return best_extra_lang
-    if tr_enabled and tr_score > de_score and tr_score > en_score:
-        return "tr"
-    if en_enabled and en_score > de_score and en_score >= tr_score:
-        return "en"
-    if de_enabled and de_score > 0:
-        return "de"
     if len(enabled) == 1:
-        return next(iter(enabled))
-    if not de_enabled:
-        non_en = sorted(lang for lang in enabled if lang != "en")
-        if non_en:
-            return non_en[0]
-        if enabled:
-            return sorted(enabled)[0]
-    return "de"
+        return enabled[0]
+
+    letter_count = sum(1 for ch in text if ch.isalpha())
+    if letter_count < MIN_LETTERS_FOR_DETECTION:
+        return _fallback_language(enabled)
+
+    detector = _get_language_detector(enabled)
+    if detector is None:
+        return _fallback_language(enabled)
+
+    confidences = detector.compute_language_confidence_values(text)
+    if not confidences:
+        return _fallback_language(enabled)
+
+    top = confidences[0]
+    runner_up_val = confidences[1].value if len(confidences) > 1 else 0.0
+    if (top.value - runner_up_val) < MIN_CONFIDENCE_MARGIN:
+        return _fallback_language(enabled)
+
+    detected_code = top.language.iso_code_639_1.name.lower()
+    if detected_code not in enabled:
+        return _fallback_language(enabled)
+
+    with _LANG_MEMORY_LOCK:
+        _LAST_DETECTED_LANG = (detected_code, time.monotonic())
+    return detected_code
 
 
 def _pick_auto_candidate(
@@ -450,7 +419,7 @@ def resolve_target(requested_voice: str, text: str) -> tuple[str, str, str, str]
     filter_enabled = _filter_available_enabled()
     en_allowed = ("en" in enabled_langs) or not filter_enabled
     if len(enabled_langs) == 1 and filter_enabled:
-        lang = next(iter(enabled_langs))
+        lang = enabled_langs[0]
 
     prefs = AUTO_VOICE_PREFS.get(key, AUTO_VOICE_PREFS["auto"])
     if lang not in ("de", "en", "tr"):
