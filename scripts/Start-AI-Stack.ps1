@@ -277,6 +277,11 @@ if ($webuiReady) {
             }
         }
         if ($modules -contains "rag") {
+            Write-Host "      [BOOTSTRAP] Pre-caching Docling models while bootstrap_net is attached..." -ForegroundColor DarkCyan
+            $docOut = docker exec open-webui-docling docling-tools models download 2>&1
+            if ($LASTEXITCODE -eq 0) { Write-Host "      [OK]   Cached Docling models" -ForegroundColor Green }
+            else { Write-Host "      [WARN] docling-tools models download returned exit ${LASTEXITCODE}: $($docOut -join ' ')" -ForegroundColor Yellow }
+
             Write-Host "      [BOOTSTRAP] Pre-caching BAAI/bge-reranker-v2-m3 into /app/backend/data/cache/embedding/models..." -ForegroundColor DarkCyan
             $rrOut = docker exec -e HF_HUB_OFFLINE=0 -e TRANSFORMERS_OFFLINE=0 open-webui python3 -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-reranker-v2-m3', cache_dir='/app/backend/data/cache/embedding/models')" 2>&1
             if ($LASTEXITCODE -eq 0) { Write-Host "      [OK]   Cached BAAI/bge-reranker-v2-m3" -ForegroundColor Green }

@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 
+import yaml
 from conftest import REPO_ROOT, resolve_repo_path
 
 
@@ -177,12 +178,52 @@ def test_all_workflow_weights_documented_in_setup():
     assert missing == []
 
 
+def test_compose_network_isolation_and_hardening():
+    data = yaml.safe_load(resolve_repo_path("docker/docker-compose.yml").read_text(encoding="utf-8"))
+    nets = data["networks"]
+    assert "services_net" not in nets
+    assert "mcp_net" not in nets
+    assert set(nets.keys()) == {
+        "edge_net",
+        "rag_net",
+        "voice_net",
+        "search_net",
+        "mcp_web_net",
+        "mcp_workspace_net",
+        "jupyter_sandbox",
+    }
+    for internal_net in ("rag_net", "voice_net", "mcp_workspace_net", "jupyter_sandbox"):
+        assert nets[internal_net].get("internal") is True, f"{internal_net} must be internal: true"
+    for external_net in ("edge_net", "search_net", "mcp_web_net"):
+        assert not nets[external_net].get("internal", False), f"{external_net} must not be internal"
+
+    services = data["services"]
+    for name, svc in services.items():
+        assert "ALL" in (svc.get("cap_drop") or []), f"{name} must drop ALL capabilities"
+        assert "no-new-privileges:true" in (svc.get("security_opt") or []), f"{name} must set no-new-privileges:true"
+
+    assert set(services["open-webui"]["networks"]) == set(nets.keys())
+    assert services["docling"]["networks"] == ["rag_net"]
+    assert services["speaches"]["networks"] == ["voice_net"]
+    assert services["tts-router"]["networks"] == ["voice_net"]
+    assert services["searxng"]["networks"] == ["search_net"]
+    assert services["jupyter"]["networks"] == ["jupyter_sandbox"]
+    assert services["caddy"]["networks"] == ["edge_net"]
+
+    boot = yaml.safe_load(resolve_repo_path("docker/docker-compose.bootstrap.yml").read_text(encoding="utf-8"))
+    assert "bootstrap_net" in boot["networks"]
+    assert not boot["networks"]["bootstrap_net"].get("internal", False)
+    assert "bootstrap_net" in boot["services"]["speaches"]["networks"]
+    assert "bootstrap_net" in boot["services"]["docling"]["networks"]
+
+
 def test_templates_use_lf_line_endings():
     for rel in (
         ".gitignore",
         "docker/.env.example",
         "docker/searxng/settings.yml.example",
         "docker/docker-compose.yml",
+        "docker/docker-compose.bootstrap.yml",
         "docker/docker-compose.localhost.yml",
         "docker/docker-compose.lowram.yml",
     ):

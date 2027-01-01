@@ -113,10 +113,21 @@ assert c.execute("SELECT COUNT(*) FROM user WHERE role='admin'").fetchone()[0] >
 '@ | docker exec -i open-webui python3 - *> $null
 if ($LASTEXITCODE -eq 0) { Pass "Open WebUI admin account present" } else { StrictCheck "Open WebUI admin account not created yet (create admin account in browser then run sync_webui_config.py)" }
 
+function Test-InternalContainerIsolation([string]$ContainerName) {
+    docker exec $ContainerName python3 -c "import urllib.request; urllib.request.urlopen('https://example.com', timeout=3)" *> $null
+    if ($LASTEXITCODE -ne 0) { Pass "${ContainerName}: outbound internet blocked" }
+    else { Fail "${ContainerName}: outbound internet FAILED (reached example.com!)" }
+
+    docker exec $ContainerName python3 -c "import socket; s=socket.create_connection(('host.docker.internal', 11434), 2); s.close()" *> $null
+    if ($LASTEXITCODE -ne 0) { Pass "${ContainerName}: host.docker.internal:11434 blocked" }
+    else { Fail "${ContainerName}: host.docker.internal:11434 FAILED (reachable from internal container!)" }
+}
+
 # 3. Module-specific checks
 if ($modules -contains "rag") {
     docker exec open-webui python3 -c "import urllib.request; urllib.request.urlopen('http://docling:5001/health', timeout=4)" *> $null
     if ($LASTEXITCODE -eq 0) { Pass "RAG Docling bridge (:5001) OK" } else { Fail "RAG Docling bridge (:5001) failed" }
+    Test-InternalContainerIsolation "open-webui-docling"
 
     docker exec open-webui python3 -c "from pathlib import Path; assert any(Path('/app/backend/data/cache/embedding/models').glob('*bge-reranker-v2-m3*')) or any(Path('/app/backend/data/cache/huggingface/hub').glob('*bge-reranker-v2-m3*'))" *> $null
     if ($LASTEXITCODE -eq 0) { Pass "RAG reranker cache (bge-reranker-v2-m3) present" } else { StrictCheck "RAG reranker cache not detected yet (run Start-AI-Stack.ps1 -BootstrapOnline)" }
@@ -136,6 +147,8 @@ if ($modules -contains "voice") {
 
     docker exec open-webui python3 -c "import json, urllib.request; d=json.loads(urllib.request.urlopen('http://tts-router:8001/v1/audio/voices', timeout=4).read()); assert len(d.get('voices', [])) > 0" *> $null
     if ($LASTEXITCODE -eq 0) { Pass "Voice tts-router bridge (:8001) & voices catalog OK" } else { Fail "Voice tts-router bridge (:8001) or voices catalog failed" }
+    Test-InternalContainerIsolation "open-webui-speaches"
+    Test-InternalContainerIsolation "open-webui-tts-router"
 
     $vModelId = if ($envMap.ContainsKey("VOICE_MODEL_ID") -and $envMap["VOICE_MODEL_ID"]) { $envMap["VOICE_MODEL_ID"] } else { "" }
     if ($vModelId -match 'voice') {
@@ -152,8 +165,7 @@ if ($modules -contains "lan-https") {
 }
 
 if ($modules -contains "sandbox") {
-    docker exec open-webui-jupyter python3 -c "import urllib.request; urllib.request.urlopen('https://example.com', timeout=3)" *> $null
-    if ($LASTEXITCODE -ne 0) { Pass "Jupyter air-gap verified (outbound internet blocked)" } else { Fail "Jupyter air-gap FAILED (reached example.com!)" }
+    Test-InternalContainerIsolation "open-webui-jupyter"
 
     docker exec open-webui python3 -c "import socket; s=socket.create_connection(('mcp-tools', 8002), 3); s.close()" *> $null
     if ($LASTEXITCODE -eq 0) { Pass "MCP tools bridge (:8002) OK" } else { Fail "MCP tools bridge (:8002) failed" }
