@@ -21,12 +21,12 @@ autoMemoryReclaim=gradual
 
 ## 2. Ollama environment variables and models
 
-Set these in the Windows `User` environment scope (replace `<AI_ROOT>` with your install directory), then restart Ollama:
+Set these in the Windows `User` environment scope (replace `<AI_ROOT>` with your install directory and `<BACKEND_BIND>` with `127.0.0.1` or `0.0.0.0` per `Get-BackendBindAddress` — only use `0.0.0.0` after `harden_firewall.ps1` has been applied), then restart Ollama:
 
 ```powershell
 $Root = "<AI_ROOT>"
 $vars = @{
-  OLLAMA_HOST              = "0.0.0.0:11434"
+  OLLAMA_HOST              = "<BACKEND_BIND>:11434"
   OLLAMA_MODELS            = "$Root\ollama\models"
   OLLAMA_FLASH_ATTENTION   = "1"
   OLLAMA_KV_CACHE_TYPE     = "q8_0"
@@ -152,7 +152,7 @@ Copy-Item docker\caddy\data\caddy\pki\authorities\local\root.crt docker\caddy-ro
 ## 7. Quick sanity checks
 
 ```powershell
-# All 8 containers up on 4 networks
+# All 9 containers up on 7 networks
 docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Networks}}"
 
 # Jupyter air-gap (should fail with a network error)
@@ -170,10 +170,12 @@ wsl --list --running; nvidia-smi
 
 # Unit tests and linter (no GPU or containers required)
 pip install -e ".[dev]"
-ruff check docker comfyui tests
+ruff check docker comfyui tests scripts
 pytest -v
 pwsh -NoProfile -File tests/test_scripts.ps1
 ```
+
+> **Note on ComfyUI Python dependencies:** `ComfyUI`, `ComfyUI-GGUF`, and `ComfyUI-MMAudio` are pinned to exact git commits, but their `requirements.txt` files are resolved at install time against GPU-specific PyTorch/CUDA wheel indices rather than a repo-committed hash lock file.
 
 ## 8. Modular profiles and helper scripts
 

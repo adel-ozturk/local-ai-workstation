@@ -12,7 +12,7 @@ Every module except `core` is optional. Users can start small and add or remove 
 | `voice` | `voice` | none | `+2.38 GiB` | `+2–7 GB` | `core` | CPU-only Faster-Whisper STT + Piper/Kokoro TTS (`0 MiB` audio VRAM) |
 | `heavy-llm` | *(host only)* | `llama-server` (`:8085`) | `+0 GiB` | `+31 GB` | `core` | Router mode (5-min idle sleep to `0 MiB` VRAM) + `vram_arbitrator` |
 | `media` | *(host only)* | ComfyUI (`:8188`) | `+0 GiB` | `+15–78 GB` | `core` | Native ComfyUI + `ollama_vram_guard` + selectable image/video pipelines |
-| `sandbox` | `sandbox` | none | `+1.25 GiB` | `+2.5 GB` | `core` | Air-gapped Jupyter (`internal: true`) + admin-only DNS-pinned `mcp-tools` |
+| `sandbox` | `sandbox` | none | `+1.38 GiB` | `+2.5 GB` | `core` | Air-gapped Jupyter (`internal: true`) + split admin-only `mcp-web` (3 tools) and `mcp-workspace` (4 tools, `internal: true`) |
 | `lan-https` | `lan-https` | none | `+0.19 GiB` | `+0.1 GB` | `core` | Caddy `:3000` TLS 1.3/HTTP3 + LAN firewall + local Root CA |
 
 ## Quick-Pick Bundles
