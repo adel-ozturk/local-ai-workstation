@@ -70,16 +70,8 @@ $prereqsScript = Join-Path $PSScriptRoot "Install-Prereqs.ps1"
 $initScript = Join-Path $PSScriptRoot "Init-StackConfig.ps1"
 $assetsScript = Join-Path $PSScriptRoot "Install-ModuleAssets.ps1"
 $testScript = Join-Path $PSScriptRoot "Test-AI-Stack.ps1"
-$startScript = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "Start-AI-Stack.ps1")) {
-    Join-Path $PSScriptRoot "Start-AI-Stack.ps1"
-} else {
-    Join-Path $RootDir "Start-KI-Stack.ps1"
-}
-$fwScript = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "harden_firewall.ps1")) {
-    Join-Path $PSScriptRoot "harden_firewall.ps1"
-} else {
-    Join-Path $RootDir "harden_firewall.ps1"
-}
+$startScript = Join-Path $PSScriptRoot "Start-AI-Stack.ps1"
+$fwScript = Join-Path $PSScriptRoot "harden_firewall.ps1"
 
 $probePath = if (-not [string]::IsNullOrWhiteSpace($ProbeJson)) { $ProbeJson } else { Join-Path $RootDir "probe.json" }
 $existingCfgPath = Join-Path $RootDir "stack.config.json"

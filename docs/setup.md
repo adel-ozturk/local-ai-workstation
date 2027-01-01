@@ -105,7 +105,7 @@ Copy `comfyui/custom_nodes/ollama_vram_guard/__init__.py` and the 5 workflow JSO
 
 ## 5. Docker stack, secrets, and offline caches
 
-Compose uses relative volume paths (`./data`, `./filters`, `${COMFYUI_WORKFLOWS_DIR:-../comfyui/workflows}`, `${WORKSPACE_DIR:-../workspace}`), so it runs cleanly from either the repo clone (`docker/`) or the local layout (`open-webui/`). Optional overrides (`COMFYUI_WORKFLOWS_DIR`, `WORKSPACE_DIR`, `CORS_ALLOW_ORIGIN`) can be placed in `.env`.
+Compose uses relative volume paths (`./data`, `./filters`, `${COMFYUI_WORKFLOWS_DIR:-../comfyui/workflows}`, `${WORKSPACE_DIR:-../workspace}`) from `docker/`. Optional overrides (`COMFYUI_WORKFLOWS_DIR`, `WORKSPACE_DIR`, `CORS_ALLOW_ORIGIN`) can be placed in `.env`.
 
 Generate random local secrets (never commit `.env`, `Caddyfile`, `searxng/settings.yml`, or `caddy/data/`):
 
@@ -129,7 +129,7 @@ docker exec open-webui-speaches speaches-cli model download Systran/faster-whisp
 docker exec open-webui-speaches speaches-cli model download speaches-ai/Kokoro-82M-v1.0-ONNX
 ```
 
-Put the 6 Piper ONNX voices (and their `.onnx.json` files) in `docker/tts-router/models/` (or `open-webui/tts-router/models/`): `de_DE-lila_hokuspokus-high`, `de_DE-ramona-low`, `de_DE-thorsten-high`, `en_US-amy-medium`, `tr_TR-antalia-medium`, `tr_TR-fettah-medium`.
+Put the 6 Piper ONNX voices (and their `.onnx.json` files) in `docker/tts-router/models/`: `de_DE-lila_hokuspokus-high`, `de_DE-ramona-low`, `de_DE-thorsten-high`, `en_US-amy-medium`, `tr_TR-antalia-medium`, `tr_TR-fettah-medium`.
 
 Create the first admin account at `https://localhost:3000`, run `docker exec open-webui python3 /app/sync_webui_config.py` so `BAAI/bge-reranker-v2-m3` caches locally, then set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` back on. `Start-AI-Stack.ps1` waits for Open WebUI `/health` before running `sync_webui_config.py` on subsequent starts and prints any failure instead of silencing it.
 

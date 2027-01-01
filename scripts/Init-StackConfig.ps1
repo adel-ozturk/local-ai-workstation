@@ -625,16 +625,8 @@ if ($CreateShortcuts) {
     $desktop = Get-DesktopPath
     if (-not [string]::IsNullOrWhiteSpace($desktop)) {
         $wsh = New-Object -ComObject WScript.Shell
-        $startScript = if (Test-Path -LiteralPath (Join-Path $RootDir "scripts\Start-AI-Stack.ps1")) {
-            Join-Path $RootDir "scripts\Start-AI-Stack.ps1"
-        } else {
-            Join-Path $RootDir "Start-KI-Stack.ps1"
-        }
-        $stopScript = if (Test-Path -LiteralPath (Join-Path $RootDir "scripts\Stop-AI-Stack.ps1")) {
-            Join-Path $RootDir "scripts\Stop-AI-Stack.ps1"
-        } else {
-            Join-Path $RootDir "Stop-KI-Stack.ps1"
-        }
+        $startScript = Join-Path $RootDir "scripts\Start-AI-Stack.ps1"
+        $stopScript = Join-Path $RootDir "scripts\Stop-AI-Stack.ps1"
         foreach ($sc in @(
             @{ Name = "Start AI Stack.lnk"; Target = $startScript; Desc = "Start Local AI Workstation" },
             @{ Name = "Stop AI Stack.lnk";  Target = $stopScript;  Desc = "Stop Local AI Workstation and free VRAM/RAM" }

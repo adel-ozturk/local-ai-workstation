@@ -96,7 +96,7 @@ $targetExePatterns = @(
     '*\uv\python\*python*.exe'
 )
 $openRules = Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True -ErrorAction SilentlyContinue | Where-Object {
-    $_.DisplayName -notlike 'AI-Stack:*' -and $_.DisplayName -notlike 'KI-Setup:*'
+    $_.DisplayName -notlike 'AI-Stack:*'
 }
 $resolvedRoot = Resolve-AiStackRoot -ScriptDir $PSScriptRoot -ExplicitRoot $RootDir
 $disabledRecordPath = Join-Path $resolvedRoot "state\disabled-firewall-rules.json"
@@ -138,8 +138,8 @@ if ($recordedDisabled.Count -gt 0) {
     Write-Utf8NoBomLf -Path $disabledRecordPath -Content (($recObj | ConvertTo-Json -Depth 5) + "`n")
 }
 
-# 2. Remove previous rules created by this script (including legacy KI-Setup:* prefix) for idempotency.
-Get-NetFirewallRule -DisplayName 'KI-Setup:*', 'AI-Stack:*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+# 2. Remove previous rules created by this script for idempotency.
+Get-NetFirewallRule -DisplayName 'AI-Stack:*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 
 # 3. Allow loopback + full WSL2 NAT pool (survives wsl --shutdown / reboot /20 rotation)
 #    while pinning Allow rules strictly to active vEthernet* adapters when present.

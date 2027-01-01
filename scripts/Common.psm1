@@ -8,10 +8,7 @@ function Resolve-AiStackRoot {
     if (-not [string]::IsNullOrWhiteSpace($ExplicitRoot)) {
         return $ExplicitRoot
     }
-    if (
-        (Test-Path (Join-Path $ScriptDir "open-webui\docker-compose.yml")) -or
-        (Test-Path (Join-Path $ScriptDir "docker\docker-compose.yml"))
-    ) {
+    if (Test-Path (Join-Path $ScriptDir "docker\docker-compose.yml")) {
         return $ScriptDir
     }
     return (Split-Path -Parent $ScriptDir)
@@ -22,11 +19,7 @@ function Resolve-AiStackPaths {
         [Parameter(Mandatory = $true)]
         [string]$RootDir
     )
-    $dockerDir = if (Test-Path (Join-Path $RootDir "open-webui\docker-compose.yml")) {
-        Join-Path $RootDir "open-webui"
-    } else {
-        Join-Path $RootDir "docker"
-    }
+    $dockerDir = Join-Path $RootDir "docker"
     $comfyDir = if (Test-Path (Join-Path $RootDir "ComfyUI\main.py")) {
         Join-Path $RootDir "ComfyUI"
     } elseif (Test-Path (Join-Path $RootDir "ComfyUI-app\main.py")) {

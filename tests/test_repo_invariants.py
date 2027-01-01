@@ -225,6 +225,37 @@ def test_compose_network_isolation_and_hardening():
     assert "bootstrap_net" in boot["services"]["docling"]["networks"]
 
 
+def test_no_private_workspace_leftovers():
+    forbidden = (
+        "Start-KI-Stack.ps1",
+        "Stop-KI-Stack.ps1",
+        "KI-Setup:",
+        "open-webui\\docker-compose.yml",
+        "open-webui/docker-compose.yml",
+        "PUBLIC_AGENTS.md",
+        "publish-github.ps1",
+        "verify-truth.ps1",
+        "audit-secrets.ps1",
+        "hook-doc-sync.ps1",
+        "whisper-dictation",
+    )
+    skip_dirs = {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", "data", "state"}
+    skip_files = {"tests/test_repo_invariants.py", ".github/workflows/ci.yml"}
+    hits: list[str] = []
+    for root, dirs, files in os.walk(REPO_ROOT):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for fname in files:
+            path = Path(root) / fname
+            rel = str(path.relative_to(REPO_ROOT)).replace("\\", "/")
+            if rel in skip_files or path.suffix.lower() in {".pyc", ".png", ".jpg", ".onnx", ".gguf"}:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for needle in forbidden:
+                if needle in text:
+                    hits.append(f"{rel}: {needle}")
+    assert hits == [], f"Private workspace leftovers found: {hits}"
+
+
 def test_templates_use_lf_line_endings():
     for rel in (
         ".gitignore",
