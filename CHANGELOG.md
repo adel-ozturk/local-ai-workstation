@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.5.0] - 2027-01-01
+### Security
+- Eliminated the pre-firewall `0.0.0.0` exposure window: moved Ollama bind/restart out of `scripts/Install-Prereqs.ps1` into `Set-OllamaHostConfig`, reordered `Setup-AI-Workstation.ps1 -Phase apply` to run Firewall -> Bind/Ollama -> Assets, and defaulted host backends (`Ollama`, `llama-server`, `ComfyUI`) to `127.0.0.1` unless Docker loopback is unreachable and host firewall rules are verified.
+- Held off `lan-https` (Caddy) and applied `docker/docker-compose.localhost.yml` with localhost-only `CORS_ALLOW_ORIGIN` until at least one admin user exists in `docker/data/webui.db`, preventing first-user admin hijacking on the LAN; restricted exported Caddy CA file ACLs with `icacls`.
+- Replaced shared Docker networks (`services_net`, `mcp_net`) with seven per-service networks (`rag_net`, `voice_net`, `mcp_workspace_net`, `jupyter_sandbox` as `internal: true`; `edge_net`, `search_net`, `mcp_web_net` non-internal), added `cap_drop: [ALL]` and `no-new-privileges:true` across services, and added `docker/docker-compose.bootstrap.yml` for one-time offline model warm-up.
+- Split `mcp-tools` into `mcp-web` (`MCP_TOOLSET=web`, no `/workspace` mount) and `mcp-workspace` (`MCP_TOOLSET=workspace`, `mcp_workspace_net` internal), hardened SSRF filtering (NAT64/6to4/Teredo, URL/query/credential checks), capped `round()` digits and intermediate integer bit length in math evaluation, defaulted `write_workspace_file` to `overwrite=False`, and registered MCP connections as admin-only.
+- Upgraded `skills/local-ai-workstation/references/model-catalog.json` to `schema_version: 3` with 54 pinned revisions, exact byte sizes, and SHA-256 hashes (zero `/resolve/main/` URLs); added `.part` download verification, retry-once, `asset-manifest.json`, `-ReplaceMismatched`, and `scripts/maintain/update_catalog_hashes.py`.
+- Added Linux x86_64 hash-locked `requirements.txt` (`--require-hashes`) for `mcp-tools`, `tts-router`, and `jupyter`, upgraded `tts-router` to `fastapi>=0.135.0` (`starlette 1.11.2`) to clear 14 Starlette CVEs, added `scripts/maintain/run_pip_audit.py` and `.github/pip-audit-exceptions.json`, pinned GitHub Actions to commit SHAs with `permissions: contents: read`, and added `.github/dependabot.yml`.
+
+### Added
+- Added `SECURITY.md`, `docs/architecture.md`, `docs/model-licenses.md`, and `docs/upgrade-1.4-to-1.5.md`.
+- Added `scripts/Measure-Stack.ps1` (`benchmarks/results/`) for repeatable cold + >=5 warm latency/throughput/VRAM benchmarks.
+- Added `Get-MemoryBudget` in `scripts/Common.psm1` wired into `Setup-AI-Workstation.ps1 -Phase plan` and `Init-StackConfig.ps1`, and marked only `T3` (12 GB VRAM, 32 GB RAM) as `tested` (all other tiers `experimental`).
+- Added CI build-and-smoke, integration (`tests/ci/`), voice benchmark, catalog hash check, forbidden-names check, and PSScriptAnalyzer jobs in `.github/workflows/ci.yml`.
+
+### Changed
+- Implemented 3-way merge state in `docker/sync_webui_config.py` (`/app/backend/data/.ai-stack-sync.json`, SHA-256 hashed secrets, `SECURITY_LOCKED_KEYS`, `[KEEP] <key>` logging, user connection/preset preservation, and `--reset-managed`).
+- Replaced the word-list language detector in `docker/tts-router/app.py` with `lingua-language-detector==2.2.0` (standard mode, enabled languages only, 60 s shared language memory) and set `MAX_CACHED_PIPER_VOICES=2` in `docker/docker-compose.lowram.yml`.
+- Updated `docker/filters/vram_arbitrator.py` to v1.3.0 with `comfyui_url`, `busy_policy` (`wait`/`reject`/`allow`), `busy_wait_seconds`, and `GpuBusyError` handling.
+- Set empty `RAG_RERANKING_MODEL` and `ENABLE_RAG_HYBRID_SEARCH=False` fallback when `LOW_RAM_MODE=true`.
+- Hardened `scripts/Uninstall-AI-Stack.ps1` and `scripts/Stop-AI-Stack.ps1` with firewall rule restoration verification, `0.0.0.0` block-rule guard, `OLLAMA_*` backup/restore, `.wslconfig.ai-stack-original` + `-RestoreWslConfig`, install-dir-scoped `llama-server.exe` termination, and external Docker container checks.
+- Rewrote `README.md` to be concise and removed all private-workspace legacy script/file references across docs, tests, and config.
+
 ## [1.4.1] - 2026-12-27
 ### Added
 - Added root `llms.txt` machine-readable index for AI assistants.
