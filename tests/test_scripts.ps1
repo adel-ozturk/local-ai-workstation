@@ -703,6 +703,29 @@ try {
     Remove-Item -LiteralPath $wp10Dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# 17. WP13: Measure-Stack.ps1 summary stats, WarmRuns validation, and -DryRun
+$measurePath = Join-Path $repoRoot "scripts\Measure-Stack.ps1"
+if (Test-Path -LiteralPath $measurePath) {
+    $tokens = $null; $parseErrors = $null
+    $mAst = [System.Management.Automation.Language.Parser]::ParseFile($measurePath, [ref]$tokens, [ref]$parseErrors)
+    foreach ($fn in $mAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+        if ($fn.Name -eq "Get-BenchmarkSummary") { Invoke-Expression $fn.Extent.Text }
+    }
+    $sumOdd = Get-BenchmarkSummary -Values @(10.0, 50.0, 30.0, 20.0, 40.0)
+    Assert-True ($sumOdd.count -eq 5 -and $sumOdd.min -eq 10.0 -and $sumOdd.median -eq 30.0 -and $sumOdd.max -eq 50.0) "WP13: Get-BenchmarkSummary computes min/median/max accurately"
+
+    $lowWarmFailed = $false
+    try {
+        & $measurePath -RootDir $repoRoot -WarmRuns 3 -DryRun | Out-Null
+    } catch {
+        $lowWarmFailed = $true
+    }
+    Assert-True $lowWarmFailed "WP13: Measure-Stack.ps1 rejects WarmRuns < 5"
+
+    $dryOut = (& $measurePath -RootDir $repoRoot -WarmRuns 5 -DryRun) -join "`n"
+    Assert-True ($dryOut -like '*"warm_runs":*5*') "WP13: Measure-Stack.ps1 -DryRun outputs structured JSON plan"
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1
