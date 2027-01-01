@@ -133,7 +133,7 @@ Run `scripts\Install-Prereqs.ps1 -RootDir "<AI_ROOT>" -ProbeJson "<AI_ROOT>\prob
 
 ### Phase 5: Disk Preflight and Verified Asset Downloads
 
-Run a JSON disk preflight first (`-DryRun -Json`), then execute downloads (`Install-ModuleAssets.ps1` verifies byte size and SHA-256 on `.part` files against `model-catalog.json` schema v3 before renaming, records verified files in `asset-manifest.json`, and stops on mismatched legacy files unless `-ReplaceMismatched` is passed):
+Run a JSON disk preflight first (`-DryRun -Json`), then execute downloads (`Install-ModuleAssets.ps1` verifies byte size and SHA-256 on `.part` files against `model-catalog.json` schema v3 before renaming, records verified files in `state\asset-manifest.json`, and stops on mismatched legacy files unless `-ReplaceMismatched` is passed):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Install-ModuleAssets.ps1 -RootDir "<AI_ROOT>" -DryRun -Json

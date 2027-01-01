@@ -228,6 +228,34 @@ def test_compose_network_isolation_and_hardening():
     assert "bootstrap_net" in boot["services"]["docling"]["networks"]
 
 
+def test_step30_catalog_entries_have_license():
+    cat = json.loads(resolve_repo_path("skills/local-ai-workstation/references/model-catalog.json").read_text(encoding="utf-8"))
+    missing: list[str] = []
+    for m in cat["ollama"]["models"]:
+        if not str(m.get("license") or "").strip():
+            missing.append(f"ollama.models:{m['tag']}")
+        if m["tag"].startswith("gemma4:") and m.get("license") != "Apache-2.0":
+            missing.append(f"gemma4_outdated_license:{m['tag']}={m.get('license')}")
+    for e in cat["ollama"]["embeddings"]:
+        if not str(e.get("license") or "").strip():
+            missing.append(f"ollama.embeddings:{e['tag']}")
+    if not str(cat["heavy_llm"].get("license") or "").strip():
+        missing.append("heavy_llm")
+    for hf in cat["heavy_llm"]["qwen4_35b_a3b"]:
+        if not str(hf.get("license") or "").strip():
+            missing.append(f"heavy_llm.qwen4_35b_a3b:{hf.get('rel_path')}")
+    for pv in cat["piper_voices"]:
+        if not str(pv.get("license") or "").strip():
+            missing.append(f"piper_voices:{pv['id']}")
+    for k in ("license", "gguf_license", "mmaudio_license"):
+        if not str(cat["comfyui_runtime"].get(k) or "").strip():
+            missing.append(f"comfyui_runtime.{k}")
+    for pid, pcfg in cat["comfyui_pipelines"].items():
+        if not str(pcfg.get("license") or "").strip():
+            missing.append(f"comfyui_pipelines:{pid}")
+    assert missing == [], f"Catalog license issues: {missing}"
+
+
 def test_no_private_workspace_leftovers():
     forbidden = (
         "Start-KI-Stack.ps1",

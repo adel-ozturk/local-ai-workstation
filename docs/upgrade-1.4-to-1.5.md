@@ -17,6 +17,14 @@ Up to 1.4.1, every approved user could read and change files in `/workspace` via
 
 ## Upgrade steps
 
+Use the automated upgrade phase (backs up state with SQLite online backup, re-probes hardware, preserves user config edits, updates pinned components, rebuilds local images, and runs strict verification):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase upgrade -RootDir "<AI_ROOT>" -Approved
+```
+
+Or run the manual steps:
+
 1. Stop the running v1.4.1 stack:
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Stop-AI-Stack.ps1

@@ -122,7 +122,7 @@
           "multilingual"
         ],
         "recommended_ctx": 8192,
-        "license": "Gemma",
+        "license": "Apache-2.0",
         "why": "Compact multimodal Gemma 4 with native vision, audio, and tool support for 6 GB GPUs."
       },
       {
@@ -240,7 +240,7 @@
           "multilingual"
         ],
         "recommended_ctx": 16384,
-        "license": "Gemma",
+        "license": "Apache-2.0",
         "why": "Verified fast live-voice and 8 GB daily driver (vision + audio + tools, 90-120 tok/s)."
       },
       {
@@ -280,7 +280,7 @@
           "multilingual"
         ],
         "recommended_ctx": 16384,
-        "license": "Gemma",
+        "license": "Apache-2.0",
         "why": "Verified 12 GB daily driver: 100% GPU with bge-m3 at 16k context (85.7 tok/s)."
       },
       {
@@ -485,7 +485,7 @@
           "multilingual"
         ],
         "recommended_ctx": 32768,
-        "license": "Gemma",
+        "license": "Apache-2.0",
         "why": "Balanced 24 GB multimodal daily driver with full GPU residency."
       },
       {
@@ -541,7 +541,7 @@
           "multilingual"
         ],
         "recommended_ctx": 32768,
-        "license": "Gemma",
+        "license": "Apache-2.0",
         "why": "Dense Gemma 4 flagship for 24 GB+ GPUs when maximum quality matters over context headroom."
       }
     ],
@@ -553,7 +553,8 @@
         "min_vram_gb": 0,
         "languages": "en",
         "max_ctx": 8192,
-        "why": "Lightest embedding model (~300 MiB VRAM); ideal for CPU-only or 6 GB GPUs."
+        "why": "Lightest embedding model (~300 MiB VRAM); ideal for CPU-only or 6 GB GPUs.",
+        "license": "Apache-2.0"
       },
       {
         "tag": "qwen3-embedding:0.6b",
@@ -562,7 +563,8 @@
         "min_vram_gb": 0,
         "languages": "100+ languages",
         "max_ctx": 32768,
-        "why": "Compact multilingual 32k-context embedder for 6-8 GB GPUs."
+        "why": "Compact multilingual 32k-context embedder for 6-8 GB GPUs.",
+        "license": "Apache-2.0"
       },
       {
         "tag": "mxbai-embed-large:latest",
@@ -571,7 +573,8 @@
         "min_vram_gb": 6,
         "languages": "en",
         "max_ctx": 512,
-        "why": "High-accuracy English-only retrieval in a small footprint."
+        "why": "High-accuracy English-only retrieval in a small footprint.",
+        "license": "Apache-2.0"
       },
       {
         "tag": "bge-m3:latest",
@@ -580,7 +583,8 @@
         "min_vram_gb": 8,
         "languages": "100+ languages",
         "max_ctx": 8192,
-        "why": "Verified hybrid multilingual default (~799 MiB runtime delta alongside chat models)."
+        "why": "Verified hybrid multilingual default (~799 MiB runtime delta alongside chat models).",
+        "license": "MIT"
       },
       {
         "tag": "qwen3-embedding:4b",
@@ -589,7 +593,8 @@
         "min_vram_gb": 16,
         "languages": "100+ languages",
         "max_ctx": 32768,
-        "why": "Top retrieval accuracy and 32k context for 16-24+ GB GPUs."
+        "why": "Top retrieval accuracy and 32k context for 16-24+ GB GPUs.",
+        "license": "Apache-2.0"
       }
     ],
     "tiers": {
@@ -837,7 +842,8 @@
         "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
         "revision": "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda",
         "size_bytes": 20516282464,
-        "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832"
+        "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+        "license": "Apache-2.0"
       },
       {
         "rel_path": "models/Qwen4-35B-A3B-UD-IQ4_XS/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
@@ -845,7 +851,8 @@
         "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
         "revision": "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda",
         "size_bytes": 11520258240,
-        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+        "license": "Apache-2.0"
       },
       {
         "rel_path": "models/Qwen4-35B-A3B-UD-IQ4_XS/mmproj-F16.gguf",
@@ -853,9 +860,11 @@
         "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/mmproj-F16.gguf",
         "revision": "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda",
         "size_bytes": 899283200,
-        "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"
+        "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+        "license": "Apache-2.0"
       }
-    ]
+    ],
+    "license": "MIT"
   },
   "piper_voices": [
     {
@@ -877,7 +886,8 @@
         "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
         "size_bytes": 6289,
         "sha256": "27490c2197e3e7b566b051fc0b1dae21200e72b44c209731419effdbbe0789e5"
-      }
+      },
+      "license": "MIT (check per-voice MODEL_CARD)"
     },
     {
       "id": "ramona",
@@ -898,7 +908,8 @@
         "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
         "size_bytes": 4157,
         "sha256": "64906ab7a050ac685fa3dcea044baa798f67ed77be164f9c668a69298c6487d2"
-      }
+      },
+      "license": "MIT (check per-voice MODEL_CARD)"
     },
     {
       "id": "thorsten",
@@ -919,7 +930,8 @@
         "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
         "size_bytes": 4875,
         "sha256": "6de734444e4c3f9e33b7ebe2746dbc19b71e85f613e79c65acf623200b99a76a"
-      }
+      },
+      "license": "MIT (check per-voice MODEL_CARD)"
     },
     {
       "id": "lila",
@@ -940,7 +952,8 @@
         "revision": "ca423458ad90e9f6767d9db678163547593846a1",
         "size_bytes": 5112,
         "sha256": "1e48675f37cf007c7a19a3b2dc138754c4c9dc873b45f560aa4d4df483e0024b"
-      }
+      },
+      "license": "other (check source)"
     },
     {
       "id": "antalia",
@@ -961,7 +974,8 @@
         "revision": "22b2a016887632416c2a5fb2de515c3957077e47",
         "size_bytes": 5259,
         "sha256": "e6ff7446c60e0f7e62fc972bd99f3c68a9f0a45ee48d3f508dcde764e8501f3f"
-      }
+      },
+      "license": "CC-BY-4.0"
     },
     {
       "id": "fettah",
@@ -973,7 +987,8 @@
       "source": "manual_or_community",
       "onnx_url": "",
       "json_url": "",
-      "note": "Removed from upstream rhasspy/piper-voices; tts-router falls back to tr_TR-antalia-medium when absent."
+      "note": "Removed from upstream rhasspy/piper-voices; tts-router falls back to tr_TR-antalia-medium when absent.",
+      "license": "unknown, check the source"
     },
     {
       "id": "davefx",
@@ -994,7 +1009,8 @@
         "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
         "size_bytes": 6175,
         "sha256": "7d82d069eccca0f87963bd23c33166fe1ef6d24a6b231543931bfe692397f256"
-      }
+      },
+      "license": "MIT (check per-voice MODEL_CARD)"
     },
     {
       "id": "siwis",
@@ -1015,7 +1031,8 @@
         "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
         "size_bytes": 6369,
         "sha256": "3b3efdbcdcae930c40d8255527170ec5c87bf05e510b67f53d75fd028df40f43"
-      }
+      },
+      "license": "MIT (check per-voice MODEL_CARD)"
     },
     {
       "id": "paola",
@@ -1036,7 +1053,8 @@
         "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
         "size_bytes": 6114,
         "sha256": "10e46e8534dd2d4051f1534ba6542f189f854454acea44a6d45ff464a83260fa"
-      }
+      },
+      "license": "MIT (check per-voice MODEL_CARD)"
     },
     {
       "id": "gosia",
@@ -1057,7 +1075,8 @@
         "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
         "size_bytes": 6131,
         "sha256": "f0cc2f4f53d60274a79bf6ec9d8d17c02e188ae3c7cc170f6d308a97526c351b"
-      }
+      },
+      "license": "MIT (check per-voice MODEL_CARD)"
     },
     {
       "id": "pim",
@@ -1078,7 +1097,8 @@
         "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
         "size_bytes": 6288,
         "sha256": "eaf09475a6b62191e2f3045202d63b9eb77d5f9769cf2de2f12d4d3c046bf3ac"
-      }
+      },
+      "license": "MIT (check per-voice MODEL_CARD)"
     },
     {
       "id": "faber",
@@ -1099,13 +1119,17 @@
         "revision": "8d2c956a41f53fda9e69322732b123196795ab29",
         "size_bytes": 6257,
         "sha256": "6b6801319e5a70aa4d75c63343515f55d1cd671ecd1ac511586bc16216812261"
-      }
+      },
+      "license": "MIT (check per-voice MODEL_CARD)"
     }
   ],
   "comfyui_runtime": {
     "comfyui_commit": "08915eed4d82ef3503c78de6613f2e82faa5a8c0",
     "gguf_commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a",
-    "mmaudio_commit": "8eaeb72edc3aaf2059b57f2d96a1f6f689f19ae2"
+    "mmaudio_commit": "8eaeb72edc3aaf2059b57f2d96a1f6f689f19ae2",
+    "license": "GPL-3.0",
+    "gguf_license": "Apache-2.0",
+    "mmaudio_license": "MIT"
   },
   "comfyui_pipelines": {
     "z-image-gguf": {
@@ -1141,7 +1165,8 @@
           "size_bytes": 335304388,
           "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
         }
-      ]
+      ],
+      "license": "Apache-2.0"
     },
     "chroma": {
       "min_vram_gb": 8,
@@ -1176,7 +1201,8 @@
           "size_bytes": 335304388,
           "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
         }
-      ]
+      ],
+      "license": "Apache-2.0"
     },
     "z-image": {
       "min_vram_gb": 12,
@@ -1211,7 +1237,8 @@
           "size_bytes": 335304388,
           "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
         }
-      ]
+      ],
+      "license": "Apache-2.0"
     },
     "qwen-edit": {
       "min_vram_gb": 12,
@@ -1255,7 +1282,8 @@
           "size_bytes": 253806246,
           "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f"
         }
-      ]
+      ],
+      "license": "Apache-2.0"
     },
     "wan-video": {
       "min_vram_gb": 12,
@@ -1371,7 +1399,8 @@
           "size_bytes": 1403,
           "sha256": "65b7f487bfaf15256056a75f6667ef5f640214c981922a111927873705ea4ddb"
         }
-      ]
+      ],
+      "license": "Apache-2.0 (Wan 2.2) / MIT (MMAudio)"
     }
   }
 }

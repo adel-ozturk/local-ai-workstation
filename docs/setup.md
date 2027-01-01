@@ -60,7 +60,7 @@ Download `llama.cpp` Windows CUDA build (`b13638`) into `llama-server\`, copy `l
 
 ## 4. Native ComfyUI + SageAttention
 
-Pinned commits and Python packages:
+Pinned commits (`ComfyUI` is `v0.49.0 + 7 commits`, commit `08915ee`) and Python packages:
 
 ```powershell
 $Root = "<AI_ROOT>"
@@ -141,7 +141,7 @@ Run `scripts/harden_firewall.ps1` once as Administrator, passing your LAN subnet
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\harden_firewall.ps1 -LanSubnet 192.168.1.0/24
 ```
 
-It disables Windows' default `Query User` rules for `ollama.exe`, Docker Desktop, `uv` Python, and `llama-server.exe`, restricts `:11434`, `:8085`, and `:8188` to loopback and WSL2 subnets only, limits `:3000` to `-LanSubnet` on the Private profile (computing the inverse IPv4 block ranges automatically), and blocks non-loopback IPv6 (`::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`) on all four ports.
+It disables Windows' default `Query User` inbound Allow rules only for `ollama.exe` and executables inside this install folder (leaving Docker Desktop and `uv` Python rules untouched), replaces `AI-Stack:*` rules atomically (creating all new rules before deleting old ones, rolling back on failure), restricts `:11434`, `:8085`, and `:8188` to loopback and WSL2 subnets only, limits `:3000` to `-LanSubnet` on the Private profile, and blocks non-loopback IPv6 (`::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`) on all four ports.
 
 To avoid certificate warnings and unlock the microphone on mobile browsers, export Caddy's root CA and install it as a trusted root certificate on PC and phone:
 
@@ -183,7 +183,7 @@ pwsh -NoProfile -File tests/test_scripts.ps1
 
 - `scripts\Probe-Hardware.ps1 -Json` inspects GPU VRAM, Compute Capability, CUDA driver, RAM, disk space, and LAN subnet and computes a tier recommendation (`T0`–`T5`).
 - `scripts\Get-CuratedModels.ps1 -Tier <T0..T5> -Json` filters the curated catalog (`model-catalog.json`) by VRAM, RAM, use case (general, coding, reasoning, vision, fast, embeddings), and tool-calling requirements.
-- `scripts\Install-Prereqs.ps1` checks VT-x/Hypervisor, installs missing `Git`, `uv`, `Ollama`, and `Docker Desktop` via `winget`, and configures `OLLAMA_*` User env vars while preserving existing `OLLAMA_MODELS`.
+- `scripts\Install-Prereqs.ps1` checks VT-x/Hypervisor, installs missing `Git`, `uv`, `Ollama`, and `Docker Desktop` via `winget`, and records installed Ollama/Docker versions (**does not** touch `OLLAMA_HOST`; `Set-OllamaHostConfig` configures Ollama after firewall rules are in place).
 - `scripts\Init-StackConfig.ps1` generates random secrets, `.env` (`AI_STACK_MODULES`, `COMPOSE_PROFILES`, `COMFYUI_PIPELINES`, thread counts), `Caddyfile`, `searxng/settings.yml`, `presets.ini`, `stack.config.json`, and safely merges `.wslconfig`.
 - `scripts\Install-ModuleAssets.ps1` downloads Ollama models, Piper voices, `llama-server` + `Qwen4-35B-A3B`, and ComfyUI (`ComfyUI-app` on repo clones) + weights for enabled modules only (supports `-DryRun -Json` disk preflight).
 - `scripts\Test-AI-Stack.ps1` verifies enabled containers, host UI reachability, host bridges, Jupyter air-gap, and firewall rules (pass `-Diagnose` for troubleshooting).
@@ -199,3 +199,8 @@ To restore a backup:
 1. Stop the stack: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Stop-AI-Stack.ps1`
 2. Copy the backed-up files back to their original locations (`docker\.env`, `stack.config.json`, `llama-server\presets.ini`, `docker\Caddyfile`, `docker\searxng\settings.yml`, and `docker\data\webui.db`).
 3. Start the stack: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Start-AI-Stack.ps1 -NoBrowser`
+
+## 10. Multi-GPU note and sharing models
+
+- Only the first NVIDIA GPU reported by `nvidia-smi` is considered when probing VRAM, CUDA version, and tier recommendations.
+- In Open WebUI v0.14.0, non-admin users only see models that have a saved row and a read grant. `Init-StackConfig.ps1` writes the fit-filtered model list to `CHAT_MODELS` in `.env`, and `sync_webui_config.py` creates saved rows with a public read grant on first creation only. To hide a model from non-admins, remove its public grant in *Admin Panel -> Settings -> Models* (subsequent syncs preserve your removal). To share another model, add a read grant there.
