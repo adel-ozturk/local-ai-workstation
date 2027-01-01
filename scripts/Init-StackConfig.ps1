@@ -613,8 +613,10 @@ if ($normChatModels.Count -gt 0 -and ($hasSearch -or $hasSandbox -or $hasMedia))
 }
 
 # Write stack.config.json (non-secret state manifest for Day-2 upgrades/diagnostics)
+$repoStackVersion = Get-RepoStackVersion -RootDir $RootDir
 $configManifest = [ordered]@{
     schema_version     = 1
+    stack_version      = $repoStackVersion
     updated_at         = (Get-Date -Format "o")
     root_dir           = $RootDir
     tier               = $Tier

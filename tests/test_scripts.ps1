@@ -903,6 +903,79 @@ try {
     Remove-Item -LiteralPath $bakTestRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# --- Step 16 & Step 17 (Plan v2): .dockerignore, build context hashing, git pin sync, llama-server rollback ---
+$s16Root = Join-Path ([System.IO.Path]::GetTempPath()) ("ai_step16_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path (Join-Path $s16Root "ctx"), (Join-Path $s16Root "llama"), (Join-Path $s16Root "staging"), (Join-Path $s16Root "repo") -Force | Out-Null
+try {
+    # .dockerignore excludes models/ in tts-router
+    $diPath = Join-Path $repoRoot "docker\tts-router\.dockerignore"
+    Assert-True ((Test-Path -LiteralPath $diPath) -and ((Get-Content -LiteralPath $diPath -Raw) -match 'models/')) "Step16: docker/tts-router/.dockerignore excludes models/"
+    Assert-True (Test-Path -LiteralPath (Join-Path $repoRoot "docker\mcp-tools\.dockerignore")) "Step16: docker/mcp-tools/.dockerignore exists"
+    Assert-True (Test-Path -LiteralPath (Join-Path $repoRoot "docker\jupyter\.dockerignore")) "Step16: docker/jupyter/.dockerignore exists"
+
+    # Changed app.py changes context hash; unchanged keeps same hash
+    $ctx = Join-Path $s16Root "ctx"
+    Write-Utf8NoBomLf -Path (Join-Path $ctx "Dockerfile") -Content "FROM python:3.12`n"
+    Write-Utf8NoBomLf -Path (Join-Path $ctx "app.py") -Content "print('v1')`n"
+    Write-Utf8NoBomLf -Path (Join-Path $ctx "requirements.txt") -Content "fastapi==0.170.9`n"
+    $h1 = Get-BuildContextHash -ContextDir $ctx
+    $h1b = Get-BuildContextHash -ContextDir $ctx
+    Write-Utf8NoBomLf -Path (Join-Path $ctx "app.py") -Content "print('v2')`n"
+    $h2 = Get-BuildContextHash -ContextDir $ctx
+    Assert-True ($h1 -and $h1 -eq $h1b -and $h1 -ne $h2) "Step16: Get-BuildContextHash deterministic and reacts to app.py changes"
+
+    # Get-RepoStackVersion reads pyproject.toml
+    Assert-True ((Get-RepoStackVersion -RootDir $repoRoot) -eq "1.5.0") "Step17: Get-RepoStackVersion returns 1.5.0"
+
+    # Sync-PinnedGitRepo updates clean repo and skips dirty repo
+    $rDir = Join-Path $s16Root "repo"
+    $prevGitEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & git -C $rDir init -b main 2>$null | Out-Null
+        & git -C $rDir config core.autocrlf false 2>$null | Out-Null
+        & git -C $rDir config user.email "test@example.local" 2>$null | Out-Null
+        & git -C $rDir config user.name "Test" 2>$null | Out-Null
+        Write-Utf8NoBomLf -Path (Join-Path $rDir "f.txt") -Content "c1`n"
+        & git -C $rDir add f.txt 2>$null | Out-Null
+        & git -C $rDir commit -m "c1" 2>$null | Out-Null
+        $c1 = ((& git -C $rDir rev-parse HEAD 2>$null) -join "").Trim()
+        Write-Utf8NoBomLf -Path (Join-Path $rDir "f.txt") -Content "c2`n"
+        & git -C $rDir add f.txt 2>$null | Out-Null
+        & git -C $rDir commit -m "c2" 2>$null | Out-Null
+        $c2 = ((& git -C $rDir rev-parse HEAD 2>$null) -join "").Trim()
+    } finally {
+        $ErrorActionPreference = $prevGitEap
+    }
+
+    $resClean = Sync-PinnedGitRepo -RepoDir $rDir -TargetCommit $c1 -NoFetch
+    Assert-True ($resClean.Updated -eq $true -and $resClean.Head -eq $c1) "Step17: Sync-PinnedGitRepo updates clean repo to pinned commit"
+
+    Write-Utf8NoBomLf -Path (Join-Path $rDir "f.txt") -Content "local dirty edit`n"
+    $resDirty = Sync-PinnedGitRepo -RepoDir $rDir -TargetCommit $c2 -NoFetch
+    Assert-True ($resDirty.SkippedDirty -eq $true -and $resDirty.Head -eq $c1) "Step17: Sync-PinnedGitRepo skips repo with local changes"
+
+    # Update-PinnedLlamaServer swaps on healthy check and rolls back on failure
+    $lDir = Join-Path $s16Root "llama"
+    $stDir = Join-Path $s16Root "staging"
+    Write-Utf8NoBomLf -Path (Join-Path $lDir "llama-server.exe") -Content "old-bin"
+    Write-Utf8NoBomLf -Path (Join-Path $lDir "presets.ini") -Content "keep-presets"
+    Write-Utf8NoBomLf -Path (Join-Path $stDir "llama-server.exe") -Content "new-bin"
+
+    $rbRes = Update-PinnedLlamaServer -LlamaDir $lDir -StagingDir $stDir -HealthCheckFn { $false }
+    Assert-True ($rbRes.RolledBack -eq $true -and ((Get-Content -LiteralPath (Join-Path $lDir "llama-server.exe") -Raw).Trim() -eq "old-bin")) "Step17: Update-PinnedLlamaServer rolls back on failed health check"
+    Assert-True ((Get-Content -LiteralPath (Join-Path $lDir "presets.ini") -Raw).Trim() -eq "keep-presets") "Step17: Update-PinnedLlamaServer preserves presets.ini"
+
+    $okRes = Update-PinnedLlamaServer -LlamaDir $lDir -StagingDir $stDir -HealthCheckFn { $true }
+    Assert-True ($okRes.Swapped -eq $true -and ((Get-Content -LiteralPath (Join-Path $lDir "llama-server.exe") -Raw).Trim() -eq "new-bin") -and (Test-Path -LiteralPath (Join-Path $okRes.PrevDir "llama-server.exe"))) "Step17: Update-PinnedLlamaServer swaps and retains .prev on healthy check"
+
+    # -Phase upgrade refuses without -Approved
+    $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $setupPath -Phase upgrade -RootDir $repoRoot 2>$null
+    Assert-True ($LASTEXITCODE -eq 2) "Step17: Setup-AI-Workstation -Phase upgrade requires -Approved (exit 2)"
+} finally {
+    Remove-Item -LiteralPath $s16Root -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1

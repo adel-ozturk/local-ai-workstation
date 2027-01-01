@@ -43,6 +43,23 @@ $lanHttpsEnabled = ($modules -contains "lan-https")
 $heavyLlmEnabled = ($modules -contains "heavy-llm")
 $mediaEnabled = ($modules -contains "media")
 $lowRamMode = ($envMap.ContainsKey("LOW_RAM_MODE") -and $envMap["LOW_RAM_MODE"] -match '^(?i:1|true|yes)$')
+$startFailures = New-Object System.Collections.Generic.List[string]
+
+# Warn and back up before sync if installed stack_version differs from repo version (Step 17)
+$repoStackVersion = Get-RepoStackVersion -RootDir $RootDir
+$stackCfgPath = Join-Path $RootDir "stack.config.json"
+$versionChanged = $false
+if (Test-Path -LiteralPath $stackCfgPath) {
+    try {
+        $stCfg = Get-Content -LiteralPath $stackCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $installedVer = if ($stCfg.PSObject.Properties["stack_version"] -and $stCfg.stack_version) { [string]$stCfg.stack_version } else { "" }
+        if ($installedVer -and $repoStackVersion -and ($installedVer -ne $repoStackVersion)) {
+            $versionChanged = $true
+            Write-Host "[UPGRADE] Installed stack_version ($installedVer) differs from repo version ($repoStackVersion)." -ForegroundColor Yellow
+            Write-Host "          Recommended: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase upgrade -RootDir `"$RootDir`" -Approved" -ForegroundColor Yellow
+        }
+    } catch {}
+}
 $webUiPort = if ($envMap.ContainsKey("WEBUI_PORT") -and -not [string]::IsNullOrWhiteSpace($envMap["WEBUI_PORT"])) { $envMap["WEBUI_PORT"] } else { "3000" }
 if ([string]::IsNullOrWhiteSpace($LanIp)) {
     $LanIp = if ($envMap.ContainsKey("LAN_IP") -and -not [string]::IsNullOrWhiteSpace($envMap["LAN_IP"])) { $envMap["LAN_IP"] } else { '192.168.1.100' }
@@ -183,6 +200,63 @@ if ($dockerReady) {
     exit 1
 }
 
+# 4b. Auto-rebuild local Docker images when their build context hash changed or image is missing (Step 16).
+$lastBuildHashFile = Join-Path $dockerDir ".last_build_hash"
+$buildHashes = [ordered]@{}
+if (Test-Path -LiteralPath $lastBuildHashFile) {
+    try {
+        $bhObj = Get-Content -LiteralPath $lastBuildHashFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($bp in $bhObj.PSObject.Properties) { $buildHashes[$bp.Name] = [string]$bp.Value }
+    } catch {}
+}
+$localBuildServices = @()
+if ($activeProfiles -contains "voice") {
+    $localBuildServices += @{ Service = "tts-router"; Image = "local/tts-router:2.1"; Context = (Join-Path $dockerDir "tts-router") }
+}
+if ($activeProfiles -contains "sandbox") {
+    $localBuildServices += @{ Service = "mcp-web"; Image = "local/mcp-tools:1.2"; Context = (Join-Path $dockerDir "mcp-tools") }
+    $localBuildServices += @{ Service = "jupyter"; Image = "local/jupyter-sandbox:1.0"; Context = (Join-Path $dockerDir "jupyter") }
+}
+$builtContextHashes = @{}
+if (-not $Rebuild) {
+    foreach ($svc in $localBuildServices) {
+        $ctxHash = Get-BuildContextHash -ContextDir $svc.Context
+        if ([string]::IsNullOrWhiteSpace($ctxHash)) { continue }
+        $prevHash = if ($buildHashes.Contains($svc.Service)) { $buildHashes[$svc.Service] } else { "" }
+        & docker image inspect $svc.Image *> $null
+        $imgExists = ($LASTEXITCODE -eq 0)
+        if ((-not $imgExists) -or ($prevHash -ne $ctxHash)) {
+            if ($builtContextHashes.ContainsKey($svc.Image) -and $builtContextHashes[$svc.Image] -eq $ctxHash) {
+                $buildHashes[$svc.Service] = $ctxHash
+                continue
+            }
+            Write-Host "      [BUILD] Context changed or image missing for $($svc.Service) ($($svc.Image)); rebuilding..." -ForegroundColor Cyan
+            $bExit = 1
+            Invoke-WithScopedEnv -SetEnv $composeEnv -RemoveEnv @("COMPOSE_PROFILES") -ScriptBlock {
+                Push-Location $dockerDir
+                & docker compose @composeFileArgs build $svc.Service
+                $script:bExit = $LASTEXITCODE
+                Pop-Location
+            }
+            if ($bExit -eq 0) {
+                $buildHashes[$svc.Service] = $ctxHash
+                $builtContextHashes[$svc.Image] = $ctxHash
+            } elseif ($imgExists) {
+                $msg = "Image build failed for $($svc.Service) (exit $bExit); starting stale existing image $($svc.Image)."
+                Write-Host "      [WARN] $msg" -ForegroundColor Yellow
+                $startFailures.Add($msg)
+            } else {
+                $msg = "Image build failed for $($svc.Service) (exit $bExit) and no existing image $($svc.Image) found."
+                Write-Host "      [ERROR] $msg" -ForegroundColor Red
+                $startFailures.Add($msg)
+            }
+        }
+    }
+    if ($buildHashes.Count -gt 0) {
+        Write-Utf8NoBomLf -Path $lastBuildHashFile -Content (($buildHashes | ConvertTo-Json -Depth 3) + "`n")
+    }
+}
+
 # 5. Start Docker Compose stack with secrets and explicit --profile flags scoped strictly to the compose invocation.
 Write-Host "[4/5] Starting Docker stack ($dockerDir, profiles: $(if ($activeProfiles.Count -gt 0) { $activeProfiles -join ',' } else { 'core-only' }))..." -ForegroundColor Yellow
 $profileArgs = New-Object System.Collections.Generic.List[string]
@@ -214,6 +288,15 @@ Invoke-WithScopedEnv -SetEnv $composeEnv -RemoveEnv @("COMPOSE_PROFILES") -Scrip
 if ($composeExit -ne 0) {
     Write-Host "      [ERROR] docker compose up failed (exit $composeExit). Aborting startup." -ForegroundColor Red
     exit $composeExit
+}
+if ($Rebuild) {
+    foreach ($svc in $localBuildServices) {
+        $ctxHash = Get-BuildContextHash -ContextDir $svc.Context
+        if (-not [string]::IsNullOrWhiteSpace($ctxHash)) { $buildHashes[$svc.Service] = $ctxHash }
+    }
+    if ($buildHashes.Count -gt 0) {
+        Write-Utf8NoBomLf -Path $lastBuildHashFile -Content (($buildHashes | ConvertTo-Json -Depth 3) + "`n")
+    }
 }
 
 # Reconcile deactivated profile containers so disabling a module stops/removes its stale container.
@@ -315,6 +398,14 @@ if ($webuiReady) {
             Write-Host "      [OK]   Exported caddy-root-ca.crt (trust on Windows via: Import-Certificate -FilePath `"$caDest`" -CertStoreLocation Cert:\CurrentUser\Root)" -ForegroundColor Green
         } else {
             Write-Host "      [WARN] Caddy local PKI root.crt did not appear within 30s; check 'docker logs open-webui-caddy'." -ForegroundColor Yellow
+        }
+    }
+    if ($versionChanged) {
+        try {
+            $bakVer = Backup-StackState -RootDir $RootDir
+            Write-Host "      [BACKUP] Backed up state before version-change sync: $($bakVer.backup_dir)" -ForegroundColor Cyan
+        } catch {
+            Write-Host "      [WARN] Pre-sync backup failed: $($_.Exception.Message)" -ForegroundColor Yellow
         }
     }
     $syncOutput = docker exec open-webui python3 /app/sync_webui_config.py 2>&1

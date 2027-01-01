@@ -1211,4 +1211,166 @@ function Write-ManagedConfigFile {
     return $action
 }
 
-Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Test-AdminExists, Resolve-EffectiveComposePlan, Get-MemoryBudget, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess, Get-FirewallExePatterns, Invoke-FirewallRuleSync, Find-LocalPythonExe, Backup-StackState, Write-ManagedConfigFile
+function Get-BuildContextHash {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ContextDir
+    )
+    if (-not (Test-Path -LiteralPath $ContextDir)) {
+        return ""
+    }
+    $rootFull = [System.IO.Path]::GetFullPath($ContextDir).TrimEnd('\', '/') + "\"
+    $files = @(Get-ChildItem -LiteralPath $ContextDir -File -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -eq "Dockerfile" -or $_.Extension -eq ".py" -or $_.Name -like "requirements*"
+    } | Sort-Object Name)
+    if ($files.Count -eq 0) {
+        return ""
+    }
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($f in $files) {
+        $fh = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $rel = $f.FullName.Substring($rootFull.Length).Replace('\', '/')
+        [void]$sb.AppendLine("$rel`:$fh")
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($sb.ToString())
+        return ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Get-RepoStackVersion {
+    param(
+        [string]$RootDir = ""
+    )
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($RootDir)) {
+        $candidates += (Join-Path $RootDir "pyproject.toml")
+    }
+    $repoFromMod = Split-Path -Parent $PSScriptRoot
+    if ($repoFromMod) { $candidates += (Join-Path $repoFromMod "pyproject.toml") }
+    foreach ($p in $candidates) {
+        if ($p -and (Test-Path -LiteralPath $p)) {
+            $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+            if ($raw -match '(?m)^version\s*=\s*"([^"]+)"') {
+                return $Matches[1].Trim()
+            }
+        }
+    }
+    return "0.0.0"
+}
+
+function Sync-PinnedGitRepo {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepoDir,
+
+        [Parameter(Mandatory = $true)]
+        [string]$TargetCommit,
+
+        [switch]$NoFetch
+    )
+    if (-not (Test-Path -LiteralPath (Join-Path $RepoDir ".git"))) {
+        return @{ Updated = $false; SkippedDirty = $false; Missing = $true; Head = "" }
+    }
+    $head = ((& git -C $RepoDir rev-parse HEAD 2>$null) -join "").Trim()
+    if ($LASTEXITCODE -ne 0) {
+        return @{ Updated = $false; SkippedDirty = $false; Missing = $false; Head = ""; Error = "rev-parse failed" }
+    }
+    if ($head -ieq $TargetCommit) {
+        return @{ Updated = $false; SkippedDirty = $false; Missing = $false; Head = $head }
+    }
+    $dirty = ((& git -C $RepoDir status --porcelain 2>$null) -join "`n").Trim()
+    if (-not [string]::IsNullOrWhiteSpace($dirty)) {
+        Write-Host "[SKIP] Local changes detected in '$RepoDir'; leaving at $head instead of updating to $TargetCommit." -ForegroundColor Yellow
+        return @{ Updated = $false; SkippedDirty = $true; Missing = $false; Head = $head }
+    }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        if (-not $NoFetch) {
+            & git -C $RepoDir fetch --all --tags 2>$null | Out-Null
+        }
+        & git -C $RepoDir checkout $TargetCommit 2>$null | Out-Null
+        $coExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($coExit -ne 0) {
+        throw "git checkout '$TargetCommit' failed in '$RepoDir' (exit $coExit)."
+    }
+    $newHead = ((& git -C $RepoDir rev-parse HEAD 2>$null) -join "").Trim()
+    return @{ Updated = $true; SkippedDirty = $false; Missing = $false; Head = $newHead }
+}
+
+function Update-PinnedLlamaServer {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$LlamaDir,
+
+        [Parameter(Mandatory = $true)]
+        [string]$StagingDir,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$HealthCheckFn,
+
+        [scriptblock]$StopProcessFn = $null
+    )
+    $newExe = Join-Path $StagingDir "llama-server.exe"
+    if (-not (Test-Path -LiteralPath $newExe)) {
+        throw "Staging dir '$StagingDir' does not contain llama-server.exe."
+    }
+    $prevDir = "$LlamaDir.prev"
+    if (Test-Path -LiteralPath $prevDir) {
+        Remove-Item -LiteralPath $prevDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $StopProcessFn) {
+        & $StopProcessFn
+    }
+
+    # Swap current binaries into .prev, preserve non-binary user files (presets.ini, Start-LlamaServer.ps1).
+    New-Item -ItemType Directory -Path $prevDir -Force | Out-Null
+    $swappedOut = New-Object System.Collections.Generic.List[string]
+    if (Test-Path -LiteralPath $LlamaDir) {
+        Get-ChildItem -LiteralPath $LlamaDir -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in @(".exe", ".dll") } |
+            ForEach-Object {
+                Move-Item -LiteralPath $_.FullName -Destination (Join-Path $prevDir $_.Name) -Force
+                $swappedOut.Add($_.Name)
+            }
+    } else {
+        New-Item -ItemType Directory -Path $LlamaDir -Force | Out-Null
+    }
+
+    $installed = New-Object System.Collections.Generic.List[string]
+    Get-ChildItem -LiteralPath $StagingDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $LlamaDir $_.Name) -Force
+        $installed.Add($_.Name)
+    }
+
+    $healthy = $false
+    try {
+        $healthy = [bool](& $HealthCheckFn)
+    } catch {
+        $healthy = $false
+    }
+
+    if (-not $healthy) {
+        foreach ($nm in $installed) {
+            $dst = Join-Path $LlamaDir $nm
+            if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }
+        }
+        foreach ($nm in $swappedOut) {
+            $src = Join-Path $prevDir $nm
+            if (Test-Path -LiteralPath $src) { Move-Item -LiteralPath $src -Destination (Join-Path $LlamaDir $nm) -Force }
+        }
+        Remove-Item -LiteralPath $prevDir -Recurse -Force -ErrorAction SilentlyContinue
+        return @{ Swapped = $false; RolledBack = $true }
+    }
+
+    return @{ Swapped = $true; RolledBack = $false; PrevDir = $prevDir }
+}
+
+Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Test-AdminExists, Resolve-EffectiveComposePlan, Get-MemoryBudget, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess, Get-FirewallExePatterns, Invoke-FirewallRuleSync, Find-LocalPythonExe, Backup-StackState, Write-ManagedConfigFile, Get-BuildContextHash, Get-RepoStackVersion, Sync-PinnedGitRepo, Update-PinnedLlamaServer

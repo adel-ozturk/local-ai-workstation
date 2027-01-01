@@ -10,7 +10,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("plan", "apply", "verify", "diagnose")]
+    [ValidateSet("plan", "apply", "upgrade", "verify", "diagnose")]
     [string]$Phase = "plan",
 
     [string]$RootDir = "",
@@ -291,6 +291,59 @@ if ($Phase -eq "apply") {
     Write-Host "2. Then run final sync, offline lock, and strict verification:" -ForegroundColor Yellow
     Write-Host "   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase verify -RootDir `"$RootDir`""
     exit 0
+}
+
+if ($Phase -eq "upgrade") {
+    if (-not $Approved) {
+        Write-Host "[BLOCKED] -Phase upgrade requires explicit user approval (-Approved)." -ForegroundColor Red
+        exit 2
+    }
+    if ((Test-IsOneDrivePath $RootDir) -and (-not $AllowOneDrive)) {
+        throw "Refusing to upgrade inside OneDrive folder '$RootDir'."
+    }
+    Write-Host "[1/7] Backing up existing state (online SQLite backup)..." -ForegroundColor Cyan
+    $bak = Backup-StackState -RootDir $RootDir
+    Write-Host "      [OK] Backup saved to $($bak.backup_dir)" -ForegroundColor Green
+
+    if ([string]::IsNullOrWhiteSpace($ProbeJson)) {
+        Write-Host "[2/7] Running fresh hardware probe ($probePath)..." -ForegroundColor Cyan
+        & $probeScript -OutFile $probePath -Json *> $null
+    }
+    $probe = Get-Content -LiteralPath $probePath -Raw -Encoding UTF8 | ConvertFrom-Json
+
+    Write-Host "[3/7] Updating stack configuration (preserving user edits)..." -ForegroundColor Cyan
+    $initUpArgs = @{ RootDir = $RootDir; ProbeJson = $probePath }
+    if ($Modules.Count -gt 0) { $initUpArgs["Modules"] = $Modules }
+    if ($LanIp) { $initUpArgs["LanIp"] = $LanIp }
+    if ($LanSubnet) { $initUpArgs["LanSubnet"] = $LanSubnet }
+    if ($RefreshFromProbe) { $initUpArgs["RefreshFromProbe"] = $true }
+    if ($ForceIncompatible) { $initUpArgs["ForceIncompatible"] = $true }
+    & $initScript @initUpArgs
+
+    $cfgUp = Get-Content -LiteralPath (Join-Path $RootDir "stack.config.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    $upPort = if ($cfgUp.webui_port) { [int]$cfgUp.webui_port } else { 3000 }
+    $upLan = [bool]$cfgUp.lan_enabled
+
+    Write-Host "[4/7] Checking Windows Firewall rules..." -ForegroundColor Cyan
+    if ((-not $SkipFirewall) -and (Test-Path -LiteralPath $fwScript) -and (-not (Test-BackendFirewallRules))) {
+        $fwArgList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$fwScript`"", "-WebUiPort", "$upPort")
+        if ($upLan) { $fwArgList += @("-LanSubnet", "`"$($cfgUp.lan_subnet)`"") } else { $fwArgList += "-LocalhostOnly" }
+        $fwProc = Start-Process -FilePath "powershell.exe" -ArgumentList ($fwArgList -join " ") -Verb RunAs -Wait -PassThru
+        if ($fwProc.ExitCode -ne 0) { throw "harden_firewall.ps1 failed (exit $($fwProc.ExitCode))." }
+    }
+
+    Write-Host "[5/7] Updating pinned components & verifying assets..." -ForegroundColor Cyan
+    $assetUpArgs = @{ RootDir = $RootDir }
+    if ($IgnoreDiskCheck) { $assetUpArgs["IgnoreDiskCheck"] = $true }
+    & $assetsScript @assetUpArgs
+
+    Write-Host "[6/7] Rebuilding local Docker images and restarting stack..." -ForegroundColor Cyan
+    & $startScript -RootDir $RootDir -Rebuild -NoBrowser -AcceptUnprotectedBackends:$AcceptUnprotectedBackends
+    if ($LASTEXITCODE -ne 0) { throw "Start-AI-Stack.ps1 -Rebuild failed (exit $LASTEXITCODE)." }
+
+    Write-Host "[7/7] Running strict post-upgrade verification..." -ForegroundColor Cyan
+    & $testScript -RootDir $RootDir -Strict
+    exit $LASTEXITCODE
 }
 
 if ($Phase -eq "verify") {

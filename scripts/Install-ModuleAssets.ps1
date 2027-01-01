@@ -435,14 +435,29 @@ if ($Modules -contains "voice") {
 }
 
 # 3. Heavy LLM: llama-server Windows CUDA binary + cudart + Qwen4-35B-A3B GGUF
+$componentsFile = Join-Path $RootDir "state\components.json"
+$installedComponents = @{}
+if (Test-Path -LiteralPath $componentsFile) {
+    try {
+        $prevComp = Get-Content -LiteralPath $componentsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($p in $prevComp.PSObject.Properties) {
+            if ($p.Name -notin @("schema_version", "updated_at")) {
+                $installedComponents[$p.Name] = [string]$p.Value
+            }
+        }
+    } catch {}
+}
+
 $llamaDir = $paths.LlamaDir
 $llamaExe = Join-Path $llamaDir "llama-server.exe"
 $binZip = Join-Path $llamaDir "llama-server-cuda.zip"
 $rtZip = Join-Path $llamaDir "cudart-cuda.zip"
 $needsLlamaExtract = $false
+$llamaPin = if ($catalog.heavy_llm -and $catalog.heavy_llm.llama_cpp_release) { [string]$catalog.heavy_llm.llama_cpp_release } else { "" }
+$llamaPinChanged = ($llamaPin -and $installedComponents.ContainsKey("llama_cpp") -and $installedComponents["llama_cpp"] -ne $llamaPin)
 if ($Modules -contains "heavy-llm" -and $catalog.heavy_llm) {
     $cudaPkg = if ($CudaVersion -ge 13.5) { $catalog.heavy_llm.cuda_13_5 } else { $catalog.heavy_llm.cuda_12_4 }
-    if (-not (Test-Path -LiteralPath $llamaExe)) {
+    if ((-not (Test-Path -LiteralPath $llamaExe)) -or $llamaPinChanged) {
         $needsLlamaExtract = $true
         $binObj = if ($cudaPkg.PSObject.Properties["bin"] -and $cudaPkg.bin) { $cudaPkg.bin } else { $null }
         $rtObj = if ($cudaPkg.PSObject.Properties["cudart"] -and $cudaPkg.cudart) { $cudaPkg.cudart } else { $null }
@@ -610,23 +625,66 @@ if (-not $DryRun) {
         Write-Utf8NoBomLf -Path $voicesJsonPath -Content (($mergedVoices | ConvertTo-Json -Depth 4) + "`n")
     }
 
-    # Extract llama-server CUDA archives if needed
+    # Extract llama-server CUDA archives (staging + swap with rollback when updating an existing install)
     if ($needsLlamaExtract -and (Test-Path -LiteralPath $binZip) -and (Test-Path -LiteralPath $rtZip)) {
-        Expand-Archive -LiteralPath $binZip -DestinationPath $llamaDir -Force
-        Expand-Archive -LiteralPath $rtZip -DestinationPath $llamaDir -Force
+        if (Test-Path -LiteralPath $llamaExe) {
+            $stagingDir = Join-Path $llamaDir ".staging-$llamaPin"
+            if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force }
+            New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+            Expand-Archive -LiteralPath $binZip -DestinationPath $stagingDir -Force
+            Expand-Archive -LiteralPath $rtZip -DestinationPath $stagingDir -Force
+            $swapRes = Update-PinnedLlamaServer `
+                -LlamaDir $llamaDir `
+                -StagingDir $stagingDir `
+                -StopProcessFn {
+                    $expectedLlamaExe = [System.IO.Path]::GetFullPath($llamaExe)
+                    Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+                        if ($_.ExecutablePath -and ([System.IO.Path]::GetFullPath($_.ExecutablePath) -ieq $expectedLlamaExe)) {
+                            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                } `
+                -HealthCheckFn {
+                    $testExe = Join-Path $llamaDir "llama-server.exe"
+                    if (-not (Test-Path -LiteralPath $testExe)) { return $false }
+                    & $testExe --version *> $null
+                    return ($LASTEXITCODE -eq 0)
+                }
+            Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+            if ($swapRes.RolledBack) {
+                throw "Updated llama-server failed smoke check; rolled back to previous binary."
+            }
+        } else {
+            Expand-Archive -LiteralPath $binZip -DestinationPath $llamaDir -Force
+            Expand-Archive -LiteralPath $rtZip -DestinationPath $llamaDir -Force
+        }
         Remove-Item -LiteralPath $binZip, $rtZip -Force -ErrorAction SilentlyContinue
         if (-not (Test-Path -LiteralPath $llamaExe)) {
             throw "Expected llama-server.exe not found at $llamaExe after extracting $binZip."
         }
+        if ($llamaPin) { $installedComponents["llama_cpp"] = $llamaPin }
+    } elseif ($Modules -contains "heavy-llm" -and $llamaPin -and (Test-Path -LiteralPath $llamaExe)) {
+        $installedComponents["llama_cpp"] = $llamaPin
     }
 
-    # Setup ComfyUI runtime, custom nodes, venv, and SageAttention
+    # Setup/update ComfyUI runtime, custom nodes, venv, and SageAttention
     if ($Modules -contains "media") {
+        $targetComfy = [string]$catalog.comfyui_runtime.comfyui_commit
+        $targetGguf = [string]$catalog.comfyui_runtime.gguf_commit
+        $targetMm = [string]$catalog.comfyui_runtime.mmaudio_commit
+        $comfyUpdated = $false
+        $ggufUpdated = $false
+        $mmUpdated = $false
         if (-not (Test-Path -LiteralPath (Join-Path $comfyDir "main.py"))) {
             & git clone https://github.com/comfyanonymous/ComfyUI.git $comfyDir
             if ($LASTEXITCODE -ne 0) { throw "git clone ComfyUI failed into $comfyDir" }
-            & git -C $comfyDir checkout $catalog.comfyui_runtime.comfyui_commit
+            & git -C $comfyDir checkout $targetComfy
             if ($LASTEXITCODE -ne 0) { throw "git checkout ComfyUI commit failed" }
+            $installedComponents["comfyui"] = $targetComfy
+        } elseif ($installedComponents["comfyui"] -ne $targetComfy) {
+            $syncC = Sync-PinnedGitRepo -RepoDir $comfyDir -TargetCommit $targetComfy
+            if ($syncC.Updated) { $comfyUpdated = $true; $installedComponents["comfyui"] = $syncC.Head }
+            elseif (-not $syncC.SkippedDirty -and $syncC.Head) { $installedComponents["comfyui"] = $syncC.Head }
         }
         $srcGuard = Join-Path $RootDir "comfyui\custom_nodes\ollama_vram_guard\__init__.py"
         $dstGuard = Join-Path $comfyDir "custom_nodes\ollama_vram_guard\__init__.py"
@@ -640,8 +698,13 @@ if (-not $DryRun) {
             if (Test-Path -LiteralPath $ggufDir) { Remove-Item -LiteralPath $ggufDir -Recurse -Force -ErrorAction SilentlyContinue }
             & git clone https://github.com/city96/ComfyUI-GGUF.git $ggufDir
             if ($LASTEXITCODE -ne 0) { throw "git clone ComfyUI-GGUF failed" }
-            & git -C $ggufDir checkout $catalog.comfyui_runtime.gguf_commit
+            & git -C $ggufDir checkout $targetGguf
             if ($LASTEXITCODE -ne 0) { throw "git checkout ComfyUI-GGUF commit failed" }
+            $installedComponents["comfyui_gguf"] = $targetGguf
+        } elseif ($installedComponents["comfyui_gguf"] -ne $targetGguf) {
+            $syncG = Sync-PinnedGitRepo -RepoDir $ggufDir -TargetCommit $targetGguf
+            if ($syncG.Updated) { $ggufUpdated = $true; $installedComponents["comfyui_gguf"] = $syncG.Head }
+            elseif (-not $syncG.SkippedDirty -and $syncG.Head) { $installedComponents["comfyui_gguf"] = $syncG.Head }
         }
         if ($ComfyPipelines -contains "wan-video") {
             $mmDir = Join-Path $comfyDir "custom_nodes\ComfyUI-MMAudio"
@@ -649,12 +712,17 @@ if (-not $DryRun) {
                 if (Test-Path -LiteralPath $mmDir) { Remove-Item -LiteralPath $mmDir -Recurse -Force -ErrorAction SilentlyContinue }
                 & git clone https://github.com/kijai/ComfyUI-MMAudio.git $mmDir
                 if ($LASTEXITCODE -ne 0) { throw "git clone ComfyUI-MMAudio failed" }
-                & git -C $mmDir checkout $catalog.comfyui_runtime.mmaudio_commit
+                & git -C $mmDir checkout $targetMm
                 if ($LASTEXITCODE -ne 0) { throw "git checkout ComfyUI-MMAudio commit failed" }
+                $installedComponents["comfyui_mmaudio"] = $targetMm
+            } elseif ($installedComponents["comfyui_mmaudio"] -ne $targetMm) {
+                $syncM = Sync-PinnedGitRepo -RepoDir $mmDir -TargetCommit $targetMm
+                if ($syncM.Updated) { $mmUpdated = $true; $installedComponents["comfyui_mmaudio"] = $syncM.Head }
+                elseif (-not $syncM.SkippedDirty -and $syncM.Head) { $installedComponents["comfyui_mmaudio"] = $syncM.Head }
             }
         }
         $venvPy = Join-Path $comfyDir ".venv\Scripts\python.exe"
-        if ($needsComfyVenv) {
+        if ($needsComfyVenv -or $comfyUpdated -or $ggufUpdated) {
             if (-not (Test-Path -LiteralPath $venvPy)) {
                 & uv venv --python 3.12 (Join-Path $comfyDir ".venv")
                 if ($LASTEXITCODE -ne 0) { throw "uv venv failed" }
@@ -717,12 +785,18 @@ if (-not $DryRun) {
         if ($ComfyPipelines -contains "wan-video") {
             $mmMarker = Join-Path $comfyDir ".mmaudio_deps_installed"
             $mmReq = Join-Path $comfyDir "custom_nodes\ComfyUI-MMAudio\requirements.txt"
-            if ((Test-Path -LiteralPath $mmReq) -and (-not (Test-Path -LiteralPath $mmMarker))) {
+            if ((Test-Path -LiteralPath $mmReq) -and ((-not (Test-Path -LiteralPath $mmMarker)) -or $mmUpdated)) {
                 & uv pip install --python $venvPy -r $mmReq
                 if ($LASTEXITCODE -ne 0) { throw "uv pip install ComfyUI-MMAudio requirements failed" }
                 Write-Utf8NoBomLf -Path $mmMarker -Content "ok`n"
             }
         }
+    }
+
+    if ($installedComponents.Count -gt 0) {
+        $compOut = [ordered]@{ schema_version = 1; updated_at = (Get-Date -Format "o") }
+        foreach ($ck in ($installedComponents.Keys | Sort-Object)) { $compOut[$ck] = $installedComponents[$ck] }
+        Write-Utf8NoBomLf -Path $componentsFile -Content (($compOut | ConvertTo-Json -Depth 4) + "`n")
     }
 
     Set-InstallState -RootDir $RootDir -Stage "assets_installed" -Data @{
