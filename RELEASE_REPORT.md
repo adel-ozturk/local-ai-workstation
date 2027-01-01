@@ -1,127 +1,147 @@
-# Release Report — v1.5.0 (`release/1.5.0`)
+# Release Report — v1.5.0 (`release/1.5.0`, Plan v2)
 
 - **Repository:** `adel-ozturk/local-ai-workstation` (`D:\AI-github-export`)
 - **Base commit:** `265e603` (v1.4.1)
 - **Branch:** `release/1.5.0`
-- **Date:** 2027-01-01
-- **Release status:** Local gates verified on `release/1.5.0`; not pushed, tagged, or published.
+- **Date:** 2027-01-02
+- **Release status:** All locally executable gates passed from a clean clone (including live Docker Desktop `build-and-smoke`, Caddy `cap_drop: ALL`, `tts-router` live RAM check, real-container integration test, PS 5.1, `pwsh` 7.7.1, `PSScriptAnalyzer`, voice benchmark, catalog hashes, `pip-audit`, and RTX 4070 SUPER chat/VRAM benchmark). Not pushed, tagged, or published.
 
 ---
 
-## 1. Work Package Summary (WP0–WP15)
+## 1. Step Table (Steps 1–32)
 
-| WP | Scope | Status | Commit SHA | Tests Added / Updated |
-|---|---|---|---|---|
-| WP0 | Baseline & branch `release/1.5.0` | Done | `265e603` (base) | Baseline verified (`ruff`, 87 `pytest`, PS 5.1, `docker compose config`) |
-| WP1 | Eliminate pre-firewall `0.0.0.0` exposure window | Done | `12b69a9` | Mocked WP1 PowerShell tests in `tests/test_scripts.ps1` (loopback bind, firewall guard, `-SkipFirewall`, `Install-Prereqs` no-Ollama-touch, `Setup-AI-Workstation` ordering) |
-| WP2 | Hold off `lan-https` until admin user exists | Done | `5ff1a4c` | Mocked WP2 PowerShell tests in `tests/test_scripts.ps1` (`Test-AdminExists`, `Resolve-EffectiveComposePlan`, localhost overlay & CORS hold-off) |
-| WP3 | Per-service internal Docker networks, `cap_drop: [ALL]`, bootstrap overlay | Done | `059690f` | Structured YAML network/capability assertions in `tests/test_repo_invariants.py` |
-| WP4 | Split `mcp-web` / `mcp-workspace`, SSRF/math/write hardening, admin-only MCP | Done | `4ce8eb1` | WP4 tests in `tests/test_mcp_tools.py` & `tests/test_sync_webui_config.py` (NAT64/6to4/Teredo, URL/query/credential SSRF, `round()` digits cap, int bit-length cap, `overwrite=False`, toolset split) |
-| WP5 | Model catalog `schema_version: 3` (54 real hashes) & verified downloads | Done | `13a0ebe` | `tests/test_update_catalog_hashes.py` + WP5 PowerShell tests in `tests/test_scripts.ps1` (`.part` verify, retry-once, truncated reject, resume, legacy mismatch guard, `-ReplaceMismatched`) |
-| WP6 | 3-way merge config sync (`sync_webui_config.py`) | Done | `af6df20` | WP6 tests in `tests/test_sync_webui_config.py` (3-way merge, `SECURITY_LOCKED_KEYS`, user connection/preset preservation, `--reset-managed`, hashed secret tracking) |
-| WP7 | `lingua-language-detector==2.2.0` TTS router & benchmark | Done | `14d9082` | WP7 tests in `tests/test_tts_router.py` (9 required phrases + `OK.` memory) & `tests/test_voice_benchmark.py` (real `pemistahl/lingua` corpus) |
-| WP8 | `vram_arbitrator.py` v1.3.0 (`busy_policy`, `GpuBusyError`) | Done | `6b46b6a` | WP8 tests in `tests/test_vram_arbitrator.py` (`wait`/`reject`/`allow`, `GpuBusyError`, ComfyUI busy check without llama key) |
-| WP9 | Low-RAM reranker/hybrid fallback, `Get-MemoryBudget`, tier honesty | Done | `e3ee4e6` | WP9 PowerShell tests in `tests/test_scripts.ps1` (`Get-MemoryBudget` ok/warn/block, `T3` only `tested`, `LOW_RAM_MODE` env, `Init-StackConfig` memory gate) |
-| WP10 | Uninstall/Stop safety (firewall, `OLLAMA_*`, `.wslconfig`, scoped kill, external Docker check) | Done | `9f2d34f` | WP10 PowerShell tests in `tests/test_scripts.ps1` (`.wslconfig.ai-stack-original`, `-DryRun`, `-RestoreWslConfig` edit detection, external container check) |
-| WP11 | Hash-locked Python requirements, `pip-audit`, Dependabot, pinned Actions CI | Done | `dbaed0c` | `scripts/maintain/run_pip_audit.py`, `tests/ci/run_integration_test.py`, expanded `.github/workflows/ci.yml` |
-| WP12 | Remove private-workspace leftovers | Done | `3531620` | `test_no_private_workspace_leftovers` in `tests/test_repo_invariants.py` |
-| WP13 | Repeatable benchmark harness (`Measure-Stack.ps1`) & `vram-notes.md` labels | Done | `2c37b61` | WP13 PowerShell tests in `tests/test_scripts.ps1` (`Get-BenchmarkSummary`, `WarmRuns < 5` guard, `-DryRun` JSON plan) |
-| WP14 | Rewrite `README.md`, add `SECURITY.md`, `docs/architecture.md`, `docs/model-licenses.md`, `docs/upgrade-1.4-to-1.5.md` | Done | `f91ca35` | Verified against `tests/test_repo_invariants.py` and `tests/test_scripts.ps1` |
-| WP15 | Version bump (`1.5.0`), `CHANGELOG.md`, clean-clone gates, `RELEASE_REPORT.md` | Done | *(this commit)* | All 7 clean-clone gates re-run and passed |
+| Step | Scope | Status | Commit SHA | Tests / Verification |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | Baseline & branch `release/1.5.0` | Done | `265e603` (base) | Baseline `ruff`, 87 `pytest`, PS 5.1, compose checks green |
+| 2 | Real Open WebUI integration test & Caddy `cap_drop: ALL` check | Done | `dbaed0c`, `a689089`, `8ff0653` | Live isolated `tests/ci/run_integration_test.py` passed; Caddy `cap_drop: ALL` running=true |
+| 3 | Lock `code_execution.engine` to `pyodide`; keep `code_interpreter` on Jupyter | Done | `8ff0653` | Live HTTP `POST /api/v1/utils/code/execute` as normal user returned `400`; `tests/test_sync_webui_config.py` updated |
+| 4 | Atomic firewall replacement, narrow exe patterns, append disabled rules | Done | `b420e51` | Mocked rollback, Docker/`uv` Python untouched, `ollama.exe` + install-dir disabled, append JSON tests in `tests/test_scripts.ps1` |
+| 5 | Firewall before `OLLAMA_HOST`; strict `-Phase verify` on unpinned `vEthernet*` | Done | `12b69a9`, `b420e51` | Mocked ordering & `exit 1` unpinned-`vEthernet*` tests in `tests/test_scripts.ps1` |
+| 6 | Bind backends to `127.0.0.1` when Docker loopback works | Done | `12b69a9` | Live `Test-DockerLoopbackReachable`=`True`, live `Test-BackendFirewallRules`=`True`, mocked WP1 tests |
+| 7 | Hold off `lan-https` until admin account exists | Done | `5ff1a4c` | Mocked no-DB / 0-admin / >=1-admin tests in `tests/test_scripts.ps1` |
+| 8 | 7 per-service Docker networks, `cap_drop: ALL`, `bootstrap.yml` | Done | `059690f` | YAML invariants + live offline Docling PDF (`DOCLING_CONVERT_OK`) + internal container isolation tests |
+| 9 | Split `mcp-web` / `mcp-workspace`, admin-only, tool approvals, `overwrite=False` | Done | `4ce8eb1` | `tests/test_mcp_tools.py`, `tests/test_sync_webui_config.py`, live container isolation |
+| 10 | NAT64/6to4/Teredo SSRF guards, URL/query/credential caps, math caps | Done | `4ce8eb1` | `tests/test_mcp_tools.py` |
+| 11 | `Backup-StackState` online SQLite backup (`icacls`, newest 5) | Done | `4d6121a`, `236b308` | Live concurrent WAL writer SQLite backup passed `PRAGMA integrity_check` (`ok|24` PS 5.1, `ok|25` pwsh 7) |
+| 12 | Preserve custom `.env` keys (`# User settings`) & `Write-ManagedConfigFile` | Done | `4d6121a` | Custom `WORKSPACE_DIR` across 2 runs + `.before-1.5.0` / regen / `.new` tests in `tests/test_scripts.ps1` |
+| 13 | 3-way merge config sync (`sync_webui_config.py`) | Done | `af6df20`, `8ff0653` | Unit tests + live integration test (`rag.top_k=42` survived, locked keys restored, custom provider survived) |
+| 14 | Safe `-PurgeModels` preserving user images, workflows, LoRAs, and `ollama\models` | Done | `a1e1e80` | Fake install preservation test + `-DryRun` test (updated test #10) |
+| 15 | Stop only this stack's `llama-server.exe` & check foreign Docker containers | Done | `9f2d34f` | Mocked WP10 tests in `tests/test_scripts.ps1` |
+| 16 | `.dockerignore` files + build-context hash auto-rebuild | Done | `67c4600` | `Get-BuildContextHash` reactivity + `.dockerignore` tests in `tests/test_scripts.ps1` |
+| 17 | Component pin tracking (`state/components.json`), rollback swap, `-Phase upgrade -Approved` | Done | `67c4600` | Clean git pin update, dirty repo skip, llama-server rollback & swap tests in `tests/test_scripts.ps1` |
+| 18 | Explicit `Start-AI-Stack.ps1` exit codes, exact Ollama tag match, real air-gap & firewall checks | Done | `baa55bd` | `Test-OllamaTagPresent`, `PY_OK` + `1.1.1.1`, `Test-BackendFirewallRules`, `$startFailures` tests |
+| 19 | Fresh hardware probe on `apply`/`upgrade` + LAN IP/subnet drift guard | Done | `baa55bd` | Drift stop + options message test in `tests/test_scripts.ps1` |
+| 20 | Fit-filtered `chat_models` + `CHAT_MODELS` public-on-create rows | Done | `baa55bd` | T5 24 GB/16 GB drops `gemma4:26b` + live integration (`STEP20_USER_SEES_MODEL_OK`, `STEP20_GRANT_REMOVAL_PRESERVED_OK`) |
+| 21 | Remove `owned_by == "openai"` from `vram_arbitrator.py`, add `llama_model_ids` + ComfyUI busy check | Done | `6b46b6a`, `baa55bd` | Foreign OpenAI provider no-eviction + fallback IDs tests + live Ollama `reject`/`wait` verification |
+| 22 | `lingua-language-detector==2.2.0` TTS router + benchmark | Done | `14d9082` | 9 phrases + `OK.` memory + live `pemistahl/lingua` benchmark + live `tts-router` RAM `56.18MiB / 512MiB` |
+| 23 | Low-RAM empty reranker/hybrid fallback + `Get-MemoryBudget` | Done | `e3ee4e6`, `baa55bd` | 16/24/32 GB memory budget tests + live Open WebUI v0.14.0 low-RAM boot (`rag.reranking_model=''`) |
+| 24 | Mark only T3 (12 GB/32 GB) as `tested`, all others `experimental` | Done | `e3ee4e6`, `baa55bd` | `-Phase plan` text test for `T3 (tested)` and `T2 (experimental)` |
+| 25 | `model-catalog.json` schema v3 (54 real hashes) + verified `.part` downloads | Done | `13a0ebe` | Live upstream `--check` (54 assets) + PS WP5 tests |
+| 26 | Hash-locked `requirements.txt` (`--require-hashes`) + package upgrades | Done | `dbaed0c` | Live Docker builds of all 3 images passed `--require-hashes` |
+| 27 | `pip-audit`, Dependabot, pinned Actions, `PSScriptAnalyzer`, invariant hardening | Done | `dbaed0c`, `a689089`, `b420e51`, `980547c` | `run_pip_audit.py` clean (1 documented exception), `PSScriptAnalyzer: 0 issues` |
+| 28 | Remove private workspace leftovers + CI guard | Done | `3531620`, `b420e51` | `test_no_private_workspace_leftovers` passed (only legacy firewall cleanup allowed) |
+| 29 | `scripts/Measure-Stack.ps1` + unrecorded baseline disclaimer | Done | `2c37b61` | Live RTX 4070 SUPER chat/VRAM run completed (`176.94 tok/s` median, `889 -> 5753 MiB`) |
+| 30 | Live-verify upstream licences for every catalog entry (Gemma 4 `Apache-2.0`) | Done | `980547c` | `test_step30_catalog_entries_have_license` passed; `docs/model-licenses.md` updated |
+| 31 | Concise `README.md`, `SECURITY.md` (CA removal), ComfyUI `v0.49.0 + 7 commits (08915ee)` | Done | `f91ca35`, `980547c` | Counts, paths, limits, backup/restore, multi-GPU, model sharing aligned |
+| 32 | Final clean-clone gates, `[1.5.0]` `CHANGELOG.md`, `RELEASE_REPORT.md` | Done | *(this commit)* | All 11 local/Docker gates passed from clean clone |
 
 ---
 
 ## 2. Clean-Clone Gate Verification Results
 
-Executed from a clean local clone of `release/1.5.0` (`$env:TEMP\local-ai-workstation-v150-clean`) using `D:\AI-github-export\.venv` (Python 3.12.16):
+Executed from clean local clones of `release/1.5.0` using `D:\AI-github-export\.venv` (Python 3.12.16), Windows PowerShell 5.1, PowerShell 7.7.1, and Docker Desktop 29.10.1:
 
 - [x] **Lint (`ruff check docker comfyui tests scripts`):** `All checks passed!`
-- [x] **Python unit & invariant suite (`pytest -v`):** `111 passed, 1 skipped, 1 warning in 8.35s` (the 1 skipped test is `test_voice_benchmark.py`, gated on `RUN_VOICE_BENCHMARK=1`).
-- [x] **Voice language-detection benchmark (`RUN_VOICE_BENCHMARK=1 pytest -v tests/test_voice_benchmark.py`):** `1 passed in 2.51s` against `pemistahl/lingua@8aa23cd523c9e13464159e7f35571c1169c9ec94`:
-  - Sentences: `de 100.0%`, `en 99.9%`, `tr 100.0%` (threshold `>= 98%`)
-  - Word-pairs: `de 98.2%`, `en 98.7%`, `tr 99.3%` (threshold `>= 90%`)
-  - Single-words: `de 92.1%`, `en 94.3%`, `tr 96.6%` (threshold `>= 80%`)
-- [x] **PowerShell 5.1 script tests (`powershell -NoProfile -ExecutionPolicy Bypass -File tests/test_scripts.ps1`):** `All PowerShell tests passed.` (14 scripts AST-parsed + unit/WP1/WP2/WP5/WP9/WP10/WP13 tests).
-- [x] **Docker Compose config validation (`--env-file docker/.env.example --profile '*' config -q`):** Passed for `docker/docker-compose.yml` plus `bootstrap`, `localhost`, and `lowram` overlays.
-- [x] **Model catalog upstream hash check (`python scripts/maintain/update_catalog_hashes.py --check`):** `[OK] Catalog hashes verified against upstream (54 assets)`.
-- [x] **Python dependency audit (`python scripts/maintain/run_pip_audit.py`):**
-  - `docker/mcp-tools/requirements.txt`: `No known vulnerabilities found`
-  - `docker/tts-router/requirements.txt`: `No known vulnerabilities found`
-  - `docker/jupyter/requirements.txt`: `No known vulnerabilities found, 1 ignored` (`CVE-2026-137940` on `pillow==13.0.0`, unfixed upstream, tracked in `.github/pip-audit-exceptions.json` with review date `2027-04-01`).
-- [x] **PowerShell 7 (`pwsh` 7.7.1) script tests (`pwsh -NoProfile -File tests/test_scripts.ps1`):** `All PowerShell tests passed.`
-- [x] **PSScriptAnalyzer (`Invoke-ScriptAnalyzer` via `pwsh` 7.7.1):** `0 issues` across `scripts`, `llama-server`, and `tests/test_scripts.ps1`.
-- [x] **Docker `build-and-smoke` (Docker Desktop 29.10.1):** `local/mcp-tools:ci`, `local/tts-router:ci`, and `local/jupyter-sandbox:ci` all built cleanly with `pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt`; smoke checks passed (`mcp-tools` rejected `MCP_TOOLSET=bogus` with exit 1, `tts-router` detected `'de'` via `lingua`, `jupyter-sandbox` rejected placeholder `JUPYTER_TOKEN` with exit 1).
-- [x] **Docker real-container integration (`tests/ci/run_integration_test.py` in isolated Compose project `ai-v150-int`):** `[OK] All CI integration checks passed.` Verified real Open WebUI v0.14.0 boot, idempotent `sync_webui_config.py` (59 keys, 2 runs), user OpenAI provider survival, `local-mcp-web`/`local-mcp-workspace` registration, `chat.tool_permissions`, `internal: true` isolation on `jupyter` and `mcp-workspace` (no outbound internet and no `host.docker.internal:11434`), and live Jupyter kernel API creation.
-- [x] **WP1 live Docker loopback probe & Windows Firewall check:** `Test-DockerLoopbackReachable` returned `True` on Windows 11 + Docker Desktop 29.10.1; `Test-BackendFirewallRules` returned `True` against the live host firewall ruleset.
-- [x] **WP3 live offline Docling PDF conversion on `rag_net` (`internal: true`):** Booted `docling` + `open-webui` in isolated Compose project `ai-v150-rag` with `docker-compose.bootstrap.yml`, converted a generated PDF (`DOCLING_CONVERT_OK`), restarted without `bootstrap.yml` (`rag_net` `internal: true`), confirmed `docling` is blocked from outbound internet, and verified offline PDF conversion returned `DOCLING_CONVERT_OK`.
-- [x] **WP8 live `vram_arbitrator.py` v1.3.0 against real Ollama (`127.0.0.1:11434`):** Verified `reject` policy raises `GpuBusyError` when `comfy_busy=True`, and `wait` policy polls and succeeds in `1.0s` once `comfy_busy` clears.
-- [x] **WP9 live Open WebUI v0.14.0 low-RAM mode (`docker-compose.lowram.yml`, `LOW_RAM_MODE=true`):** Booted cleanly (`200`), `sync_webui_config.py` synced 57 keys (`modules=core,rag`) with `rag.reranking_model=''` and `ENABLE_RAG_HYBRID_SEARCH=False`.
-- [x] **WP13 live GPU benchmark (`scripts/Measure-Stack.ps1 -Workloads chat,vram -ChatModel gemma4:e4b -WarmRuns 5`):** Real run on `NVIDIA GeForce RTX 4070 SUPER` (`12282 MiB` VRAM, driver `610.88`, CUDA `13.3`, `i5-14400F`, `32 GiB` RAM, Ollama `0.40.26`): `vram_idle_mib=889`, `vram_used_mib=5753`, `cold_run=177.05 tok/s`, `warm_runs=[158.64, 169.18, 180.16, 182.09, 176.94]` (`min=158.64`, `median=176.94`, `max=182.09 tok/s`).
-- [ ] **UAC-elevated firewall writes (`harden_firewall.ps1`, `Setup-AI-Workstation.ps1 -Phase apply -Approved`) and remote GitHub Actions CI run:** **NOT VERIFIED** (current shell is non-elevated `IsAdmin=False`, and `release/1.5.0` has not been pushed to GitHub).
+- [x] **Python unit & invariant suite (`pytest -v`):** `115 passed, 1 skipped, 1 warning in 8.79s` (skipped test is `test_voice_benchmark.py`, gated on `RUN_VOICE_BENCHMARK=1`).
+- [x] **Voice accuracy benchmark (`RUN_VOICE_BENCHMARK=1 pytest -v -s tests/test_voice_benchmark.py`):** `1 passed in 2.85s` (`pemistahl/lingua@8aa23cd523c9e13464159e7f35571c1169c9ec94`):
+  - Sentences: `de 100.00%`, `en 99.90%`, `tr 100.00%` (threshold `>= 99%`)
+  - Word pairs: `de 98.20%`, `en 98.70%`, `tr 99.30%` (threshold `>= 95%`)
+  - Single words: `de 92.10%`, `en 94.30%`, `tr 96.60%` (threshold `>= 88%`)
+- [x] **PowerShell 5.1 (`powershell -NoProfile -ExecutionPolicy Bypass -File tests/test_scripts.ps1`):** `All PowerShell tests passed.` (`Step11` live SQLite WAL backup `ok|24`; `Step17` rollback passed).
+- [x] **PowerShell 7 (`pwsh -NoProfile -File tests/test_scripts.ps1`):** `All PowerShell tests passed.` (`Step11` live SQLite WAL backup `ok|25`; `Step17` rollback passed).
+- [x] **PSScriptAnalyzer (`pwsh` 7.7.1):** `0 issues` across `scripts`, `llama-server`, and `tests/test_scripts.ps1`.
+- [x] **Docker Compose config (`--env-file docker/.env.example --profile '*' config -q`):** Passed for `docker-compose.yml` plus `bootstrap`, `localhost`, and `lowram` overlays.
+- [x] **Catalog upstream hashes (`python scripts/maintain/update_catalog_hashes.py --check`):** `[OK] Catalog hashes verified against upstream (54 assets)`.
+- [x] **Dependency audit (`python scripts/maintain/run_pip_audit.py`):** `mcp-tools` 0 vulns, `tts-router` 0 vulns, `jupyter` 0 unignored (`CVE-2026-137940` on `pillow==13.0.0`, unfixed upstream, documented in `.github/pip-audit-exceptions.json`, review `2027-04-01`).
+- [x] **Docker `build-and-smoke` + Caddy `cap_drop: ALL` + `tts-router` RAM check:** All 3 images built with `--require-hashes`; smoke checks passed; Caddy `caddy@sha256:003a97808e78...` stayed running under `cap_drop: ALL`, `read_only`, `no-new-privileges`; `tts-router` with `MAX_CACHED_PIPER_VOICES=2` used **`56.18MiB / 512MiB`**.
+- [x] **Real-container integration test (`tests/ci/run_integration_test.py` in isolated Compose project `ai-v150f-int`):**
+  - `sync #1` & `sync #2`: `58` keys synced idempotently
+  - `STEP3_USER_BLOCKED_OK status=400` (normal user blocked from `/api/v1/utils/code/execute`)
+  - `STEP20_USER_SEES_MODEL_OK` (normal user sees `gemma4:12b` via `GET /api/models`)
+  - `STEP20_GRANT_REMOVAL_PRESERVED_OK` (removed public grant stays removed after re-sync)
+  - `rag.top_k=42` survived, `code_execution.engine=pyodide` & `ui.enable_signup=False` restored, `user.permissions.features.code_interpreter=False`, internal isolation verified, Jupyter kernel API created.
+- [x] **Live host checks (non-destructive):** `Test-DockerLoopbackReachable=True`, `Test-BackendFirewallRules=True`, offline Docling PDF conversion (`DOCLING_CONVERT_OK`), `vram_arbitrator.py` live `reject`/`wait` (`1.0s`) against Ollama `127.0.0.1:11434`, Open WebUI v0.14.0 low-RAM boot (`rag.reranking_model=''`), and `Measure-Stack.ps1 -Workloads chat,vram -ChatModel gemma4:e4b -WarmRuns 5` on RTX 4070 SUPER (`vram_idle=889 MiB`, `vram_used=5753 MiB`, `cold=177.05 tok/s`, `warm median=176.94 tok/s`, range `158.64–182.09 tok/s`).
+- [ ] **Remote GitHub Actions CI run:** **NOT VERIFIED** (branch `release/1.5.0` has not been pushed to GitHub).
 
 ---
 
 ## 3. Items Marked NOT VERIFIED
 
 | Item | Reason |
-|---|---|
-| UAC-elevated Windows Firewall & host setup writes (`scripts/harden_firewall.ps1`, `Setup-AI-Workstation.ps1 -Phase apply -Approved`) | Shell is non-elevated (`IsAdmin=False`) and interactive UAC elevation would modify live host firewall rules, `OLLAMA_HOST`, and `.wslconfig`. (Read-only `Test-BackendFirewallRules` was verified live and returned `True`.) |
-| Live ComfyUI image generation (`Measure-Stack.ps1 -Workloads image`) & Open WebUI image tool-call UI follow-up | ComfyUI was not running on host port `8188` during this session. |
-| Remote GitHub Actions CI workflow execution | Branch `release/1.5.0` has not been pushed to GitHub (all local equivalents of the CI jobs were executed and passed). |
+| :--- | :--- |
+| UAC-elevated live writes (`scripts/harden_firewall.ps1`, `Setup-AI-Workstation.ps1 -Phase apply -Approved`, `Setup-AI-Workstation.ps1 -Phase upgrade -Approved`) | Current shell is non-elevated (`IsAdmin=False`) and Plan v2 Rule 10 forbids running installer/firewall/stop/uninstall against the real host. |
+| Live ComfyUI image/video render (`8188`) & Open WebUI UI tool-call follow-up after `GpuBusyError` | ComfyUI was not running on port `8188`. |
+| Remote GitHub Actions CI workflow execution | Branch `release/1.5.0` has not been pushed to GitHub (all local equivalents ran and passed). |
 
 ---
 
 ## 4. `[VERIFY]` Items & Fallbacks
 
 | `[VERIFY]` Item | Result / Fallback |
-|---|---|
-| **WP1:** Docker-to-host loopback probe (`host.docker.internal` -> `127.0.0.1`) | **VERIFIED (`True`)** live via `Test-DockerLoopbackReachable` on Windows 11 + Docker Desktop 29.10.1. `127.0.0.1` default backend bind works without requiring `0.0.0.0`. |
-| **WP3:** Docling offline PDF conversion on `rag_net` (`internal: true`) | **VERIFIED** live in isolated project `ai-v150-rag`: warmed via `docker-compose.bootstrap.yml`, restarted on `internal: true` `rag_net`, confirmed outbound internet blocked, and offline PDF conversion returned `DOCLING_CONVERT_OK`. |
-| **WP8:** `vram_arbitrator.py` v1.3.0 arbitration & Open WebUI image tool-call follow-up | **PARTIALLY VERIFIED** live: `reject` policy raised `GpuBusyError` and `wait` policy polled and succeeded in `1.0s` against real Ollama (`127.0.0.1:11434`); end-to-end Open WebUI chat UI image tool-call follow-up with live ComfyUI (`8188`) remains **NOT VERIFIED**. |
-| **WP9:** Open WebUI low-RAM mode with empty `RAG_RERANKING_MODEL` | **VERIFIED** live: `open-webui` v0.14.0 with `docker-compose.lowram.yml` (`LOW_RAM_MODE=true`, `RAG_RERANKING_MODEL=""`, `ENABLE_RAG_HYBRID_SEARCH=False`) booted cleanly (`200`) and synced 57 keys (`rag.reranking_model=''`). |
+| :--- | :--- |
+| **Step 2:** Caddy `cap_drop: ALL` startup | **VERIFIED** live: `caddy@sha256:003a97808e78...` stayed running under `cap_drop: ALL`, `read_only`, `no-new-privileges`. No `cap_add` required. |
+| **Step 6:** Docker-to-host loopback probe (`127.0.0.1`) | **VERIFIED (`True`)** live via `Test-DockerLoopbackReachable` on Windows 11 + Docker Desktop 29.10.1. |
+| **Step 8:** Docling offline PDF conversion on `rag_net` (`internal: true`) | **VERIFIED** live in isolated project `ai-v150-rag`: warmed via `bootstrap.yml`, restarted offline, outbound internet blocked, PDF conversion returned `DOCLING_CONVERT_OK`. |
+| **Step 21:** Image tool-call follow-up after `GpuBusyError` | **PARTIALLY VERIFIED**: live Ollama `reject`/`wait` passed; end-to-end Open WebUI chat UI image tool-call follow-up remains **NOT VERIFIED** (ComfyUI not running). |
+| **Step 23:** Hybrid search without reranker in Open WebUI v0.14.0 | **VERIFIED** fallback active: `LOW_RAM_MODE=true` writes `RAG_RERANKING_MODEL=""` and `ENABLE_RAG_HYBRID_SEARCH=False`; container booted cleanly (`200`, `rag.reranking_model=''`). |
 
 ---
 
-## 5. Deviations from `FIX_PLAN.md`
+## 5. Deviations from Plan v2
 
-1. **`docker/tts-router/requirements.in` (`fastapi>=0.135.0`):** Upgraded from `fastapi==0.115.12` (which pulled `starlette==0.46.2` with 14 CVEs reported by `pip-audit`) to `fastapi>=0.135.0` (resolved `fastapi==0.170.9`, `starlette==1.11.2`), clearing all 14 Starlette CVEs.
-2. **ComfyUI Python dependencies:** ComfyUI and its custom nodes are installed into a user-local venv at runtime and are not hash-locked in this repo. This supply-chain gap is documented explicitly in `SECURITY.md` and `docs/setup.md`.
-3. **`pillow==13.0.0` advisory (`CVE-2026-137940`):** Unfixed upstream at release time; documented in `.github/pip-audit-exceptions.json` with review date `2027-04-01`.
+1. **`docker/tts-router/requirements.in` (`fastapi>=0.135.0`):** Upgraded from `fastapi==0.115.12` (which pulled `starlette==0.46.2` with 14 CVEs in `pip-audit`) to `fastapi>=0.135.0` (`fastapi==0.170.9`, `starlette==1.11.2`).
+2. **ComfyUI Python dependencies:** Upstream `ComfyUI`, `ComfyUI-GGUF`, and `ComfyUI-MMAudio` are pinned to exact git commits, but their `requirements.txt` files are resolved at install time against GPU-specific PyTorch/CUDA wheel indices rather than a repo-committed hash lock file (documented in `SECURITY.md` and `docs/setup.md`).
+3. **`pillow==13.0.0` advisory (`CVE-2026-137940`):** Unfixed upstream; tracked in `.github/pip-audit-exceptions.json` with review date `2027-04-01`.
+4. **Two unconfirmed audio licences:** `speaches-ai/Kokoro-82M-v1.0-ONNX` (no HF card licence) and `tr_TR-fettah-medium` (manual/community) are marked `"unknown, check the source"` in `docs/model-licenses.md` and `model-catalog.json`.
+5. **Test #10 updated in Step 14:** Replaced the old assertion expecting `-PurgeModels` to delete `ollama\models` with assertions verifying `output/`, `input/`, `user/`, custom LoRAs, and `ollama\models` survive while catalog weights, `.venv`, and tracked Ollama tags are removed.
+6. **`Find-LocalPythonExe` fix in Step 32:** Clean-clone testing revealed `Get-Command python` returned an array containing `WindowsApps\python.exe` first; updated to iterate `Get-Command -All` with `uv python find` fallback.
 
 ---
 
-## 6. Owner Pre-Publish Checklist
+## 6. Owner Pre-Publish Checklist (11 Items)
 
-Run these on your Windows 11 workstation before tagging `v1.5.0`:
-
-1. **Review the branch diff against `v1.4.1`:**
+1. **Back up `docker/data` manually before your first upgrade:**
    ```powershell
-   git -C D:\AI-github-export log --oneline 265e603..HEAD
-   git -C D:\AI-github-export diff --stat 265e603..HEAD
+   Copy-Item -Recurse "<AI_ROOT>\docker\data" "<AI_ROOT>\docker\data-manual-backup"
    ```
-2. **Push `release/1.5.0` and open a PR to verify all GitHub Actions CI jobs (including `pwsh`, `PSScriptAnalyzer`, Docker build-and-smoke, integration, voice benchmark, catalog hash check, `pip-audit`):**
-   ```powershell
-   git -C D:\AI-github-export push -u origin release/1.5.0
-   ```
-3. **Test fresh install on a clean Windows 11 host (or VM) with UAC:**
+2. **Fresh install test on a real Windows 11 PC (including reboot pause):**
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase plan
    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase apply -Approved
    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase verify
    ```
-4. **Verify WP1 live:** Confirm `stack.config.json` records `backend_bind: "127.0.0.1"` when Docker loopback works, or `0.0.0.0` only after firewall rules are present.
-5. **Verify WP2 live:** Confirm Caddy (`lan-https`) stays off until the first admin user is created in Open WebUI, then comes up on the next `Start-AI-Stack.ps1` run.
-6. **Verify WP3 live:** Run `Start-AI-Stack.ps1 -BootstrapOnline` once, restart normally, and upload a PDF in Open WebUI to confirm offline Docling conversion on `rag_net`.
-7. **Verify WP8 live:** Trigger a ComfyUI image generation while sending a chat prompt to confirm `vram_arbitrator.py` `busy_policy` (`wait`/`reject`) behaves as expected.
-8. **Run the repeatable benchmark harness and commit the result JSON if desired:**
+3. **Upgrade an existing v1.4.1 install and verify chats, accounts, and added providers survive:**
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Measure-Stack.ps1 -WarmRuns 5
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase upgrade -RootDir "<AI_ROOT>" -Approved
    ```
-9. **Capture fresh README screenshots** (Open WebUI chat, ComfyUI image generation, voice/RAG) if you want visuals in `README.md`.
-10. **Merge `release/1.5.0` to `main`, tag `v1.5.0`, and publish the GitHub Release:**
+4. **From a second device on the LAN, check ports `11434`, `8188`, and `8085` are closed during and after setup:**
+   ```powershell
+   foreach ($p in 11434,8188,8085) { Test-NetConnection -ComputerName <HOST_LAN_IP> -Port $p -InformationLevel Quiet }
+   ```
+5. **Confirm the chosen `backend_bind` address:**
+   ```powershell
+   (Get-Content "<AI_ROOT>\stack.config.json" -Raw | ConvertFrom-Json).backend_bind
+   ```
+6. **Log in as a normal (non-admin) user:** Confirm installed chat models are visible, and clicking "Run" on a Python code block uses Pyodide in-browser and cannot see `/workspace`.
+7. **Test a live voice call in German, English, and Turkish** with short replies (`Alles klar.`, `Let's start.`, `Peki.`, `OK.`).
+8. **Start a chat during a ComfyUI image/video render** and confirm `vram_arbitrator` waits/rejects cleanly.
+9. **Test uninstall on a test install folder** (`-DryRun` first, then `-PurgeModels -RemoveFirewallRules -ResetOllamaEnv -RestoreWslConfig`) and confirm your images, workflows, LoRAs, `.wslconfig`, and firewall rules behave cleanly.
+10. **Run `Measure-Stack.ps1` across all workloads, commit JSON if desired, and capture fresh README screenshots:**
     ```powershell
-    git -C D:\AI-github-export checkout main
-    git -C D:\AI-github-export merge --no-ff release/1.5.0
-    git -C D:\AI-github-export tag -a v1.5.0 -m "v1.5.0"
-    git -C D:\AI-github-export push origin main v1.5.0
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Measure-Stack.ps1 -WarmRuns 5
+    ```
+11. **Review the branch, push for remote CI, merge to `main`, tag `v1.5.0`, and publish:**
+    ```powershell
+    git -C D:\AI-github-export log --oneline 265e603..HEAD
+    git -C D:\AI-github-export push -u origin release/1.5.0
     ```
