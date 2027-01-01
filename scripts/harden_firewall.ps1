@@ -5,7 +5,8 @@ param(
     [switch]$LocalhostOnly,
     [switch]$AllowAllPrivateInterfaces,
     [string]$SetInterfacePrivate = '',
-    [string]$TrustRootCaPath = ''
+    [string]$TrustRootCaPath = '',
+    [string]$RootDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -97,13 +98,44 @@ $targetExePatterns = @(
 $openRules = Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True -ErrorAction SilentlyContinue | Where-Object {
     $_.DisplayName -notlike 'AI-Stack:*' -and $_.DisplayName -notlike 'KI-Setup:*'
 }
+$resolvedRoot = Resolve-AiStackRoot -ScriptDir $PSScriptRoot -ExplicitRoot $RootDir
+$disabledRecordPath = Join-Path $resolvedRoot "state\disabled-firewall-rules.json"
+$recordedDisabled = New-Object System.Collections.Generic.List[object]
+$seenRuleNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+if (Test-Path -LiteralPath $disabledRecordPath) {
+    try {
+        $prevRecs = Get-Content -LiteralPath $disabledRecordPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($r in @($prevRecs.rules)) {
+            if ($r -and $r.name -and $seenRuleNames.Add([string]$r.name)) {
+                $recordedDisabled.Add($r)
+            }
+        }
+    } catch {}
+}
+
 foreach ($rule in $openRules) {
     $appFilter = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue
     $prog = if ($appFilter) { [string]$appFilter.Program } else { "" }
     if ($prog -and ($targetExePatterns | Where-Object { $prog -like $_ })) {
         Disable-NetFirewallRule -Name $rule.Name
+        if ($seenRuleNames.Add([string]$rule.Name)) {
+            $recordedDisabled.Add([ordered]@{
+                name         = [string]$rule.Name
+                display_name = [string]$rule.DisplayName
+                program      = $prog
+                disabled_at  = (Get-Date -Format "o")
+            })
+        }
         Write-Host "[OK] Disabled broad inbound rule '$($rule.DisplayName)' ($prog): $($rule.Name)" -ForegroundColor Yellow
     }
+}
+if ($recordedDisabled.Count -gt 0) {
+    $recObj = [ordered]@{
+        schema_version = 1
+        updated_at     = (Get-Date -Format "o")
+        rules          = $recordedDisabled.ToArray()
+    }
+    Write-Utf8NoBomLf -Path $disabledRecordPath -Content (($recObj | ConvertTo-Json -Depth 5) + "`n")
 }
 
 # 2. Remove previous rules created by this script (including legacy KI-Setup:* prefix) for idempotency.

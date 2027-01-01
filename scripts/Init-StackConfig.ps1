@@ -521,16 +521,42 @@ top-k = 20
     Write-Utf8NoBomLf -Path $presetsPath -Content $presetsContent
 }
 
-# Safely merge .wslconfig
+# Safely merge .wslconfig (write .ai-stack-original ONCE so repeated runs never lose the original)
 if (-not $SkipWslConfig) {
     $targetWsl = if ([string]::IsNullOrWhiteSpace($WslConfigPath)) { Join-Path $env:USERPROFILE ".wslconfig" } else { $WslConfigPath }
+    $origBackupPath = "$targetWsl.ai-stack-original"
+    $wslStatePath = Join-Path $RootDir "state\wslconfig-backup.json"
     $existingWsl = ""
-    if (Test-Path -LiteralPath $targetWsl) {
-        Copy-Item -LiteralPath $targetWsl -Destination "$targetWsl.bak" -Force
+    $wslExisted = Test-Path -LiteralPath $targetWsl
+    if ($wslExisted) {
         $existingWsl = Get-Content -LiteralPath $targetWsl -Raw -Encoding UTF8
+    }
+    $backupMeta = $null
+    if (Test-Path -LiteralPath $wslStatePath) {
+        try { $backupMeta = Get-Content -LiteralPath $wslStatePath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+    }
+    if ($null -eq $backupMeta) {
+        if ($wslExisted -and (-not (Test-Path -LiteralPath $origBackupPath))) {
+            Copy-Item -LiteralPath $targetWsl -Destination $origBackupPath -Force
+        }
+        $backupMeta = [ordered]@{
+            schema_version      = 1
+            created_at          = (Get-Date -Format "o")
+            existed             = $wslExisted
+            target_path         = $targetWsl
+            backup_path         = $(if ($wslExisted) { $origBackupPath } else { "" })
+            last_written_sha256 = ""
+        }
     }
     $mergedWsl = Merge-WslConfigContent -ExistingContent $existingWsl -MemoryGb $WslMemoryGb -SwapGb 4
     Write-Utf8NoBomLf -Path $targetWsl -Content $mergedWsl
+    $writtenSha = (Get-FileHash -LiteralPath $targetWsl -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($backupMeta -is [System.Collections.IDictionary]) {
+        $backupMeta["last_written_sha256"] = $writtenSha
+    } else {
+        $backupMeta | Add-Member -NotePropertyName "last_written_sha256" -NotePropertyValue $writtenSha -Force
+    }
+    Write-Utf8NoBomLf -Path $wslStatePath -Content (($backupMeta | ConvertTo-Json -Depth 4) + "`n")
 }
 
 $normChatModels = @(Split-CsvParam -Values $ChatModels -PreserveCase)

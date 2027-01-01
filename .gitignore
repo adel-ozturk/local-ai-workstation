@@ -11,6 +11,8 @@ llama-server/presets.ini
 stack.config.json
 install-state.json
 probe.json
+asset-manifest.json
+state/
 .last_sync_hash
 .last_fw_sig
 .last_llama_key_hash

@@ -1,10 +1,32 @@
 param(
     [switch]$KeepOllama,
     [switch]$ForceWslShutdown,
+    [switch]$ForceDockerStop,
     [string]$RootDir = ""
 )
 
 $ErrorActionPreference = 'Continue'
+
+function Test-HasExternalDockerContainers {
+    param(
+        [string[]]$RunningContainers = @()
+    )
+    $stackNames = @(
+        "open-webui",
+        "open-webui-docling",
+        "open-webui-searxng",
+        "open-webui-speaches",
+        "open-webui-tts-router",
+        "open-webui-jupyter",
+        "open-webui-mcp-web",
+        "open-webui-mcp-workspace",
+        "open-webui-mcp-tools",
+        "open-webui-caddy"
+    )
+    $external = @($RunningContainers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and ($stackNames -notcontains $_.Trim()) })
+    return $external
+}
+
 Write-Host "=== Stopping local AI stack (freeing RAM and VRAM) ===" -ForegroundColor Cyan
 
 $commonMod = if (Test-Path (Join-Path $PSScriptRoot "Common.psm1")) {
@@ -69,10 +91,29 @@ if (-not [string]::IsNullOrWhiteSpace($llamaApiKey)) {
 } else {
     Write-Host "      [NOTE] LLAMA_SERVER_API_KEY not set; skipping graceful /models/unload" -ForegroundColor DarkGray
 }
-$llamaProcs = Get-Process -Name "llama-server" -ErrorAction SilentlyContinue
-if ($llamaProcs) {
-    $llamaProcs | Stop-Process -Force -ErrorAction SilentlyContinue
-    Write-Host "      [OK] llama-server stopped" -ForegroundColor Green
+# Stop ONLY the llama-server.exe launched from this install's llama-server folder
+$expectedLlamaExe = [System.IO.Path]::GetFullPath((Join-Path $paths.LlamaDir "llama-server.exe"))
+$stoppedLlama = $false
+try {
+    $llamaWmi = @(Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" -ErrorAction Stop)
+    foreach ($lp in $llamaWmi) {
+        if ($lp.ExecutablePath -and ([System.IO.Path]::GetFullPath($lp.ExecutablePath) -ieq $expectedLlamaExe)) {
+            Stop-Process -Id $lp.ProcessId -Force -ErrorAction SilentlyContinue
+            $stoppedLlama = $true
+        }
+    }
+} catch {
+    foreach ($lp in @(Get-Process -Name "llama-server" -ErrorAction SilentlyContinue)) {
+        try {
+            if ($lp.Path -and ([System.IO.Path]::GetFullPath($lp.Path) -ieq $expectedLlamaExe)) {
+                Stop-Process -Id $lp.Id -Force -ErrorAction SilentlyContinue
+                $stoppedLlama = $true
+            }
+        } catch {}
+    }
+}
+if ($stoppedLlama) {
+    Write-Host "      [OK] llama-server stopped ($expectedLlamaExe)" -ForegroundColor Green
 }
 
 # 3. Stop native ComfyUI (PID file + port 8188 listener + exact main.py --port 8188 match).
@@ -90,21 +131,27 @@ if ($LASTEXITCODE -eq 0) {
     Pop-Location
 }
 
-# 5. Stop Docker Desktop gracefully (wait up to 25s before force-killing to protect ext4.vhdx).
+# 5. Stop Docker Desktop gracefully (skip if other non-stack containers are running unless -ForceDockerStop).
 Write-Host "[5/6] Stopping Docker Desktop..." -ForegroundColor Yellow
-docker desktop stop *> $null
-$dockerExited = $false
-for ($i = 0; $i -lt 25; $i++) {
-    $stillRunning = Get-Process -Name "Docker Desktop", "com.docker.backend" -ErrorAction SilentlyContinue
-    if (-not $stillRunning) {
-        $dockerExited = $true
-        break
+$runningContainers = @(& docker ps --format "{{.Names}}" 2>$null)
+$externalContainers = @(Test-HasExternalDockerContainers -RunningContainers $runningContainers)
+if ($externalContainers.Count -gt 0 -and (-not $ForceDockerStop)) {
+    Write-Host "      [NOTE] Leaving Docker Desktop running because non-stack container(s) are active: $($externalContainers -join ', '). Pass -ForceDockerStop to stop anyway." -ForegroundColor Yellow
+} else {
+    docker desktop stop *> $null
+    $dockerExited = $false
+    for ($i = 0; $i -lt 25; $i++) {
+        $stillRunning = Get-Process -Name "Docker Desktop", "com.docker.backend" -ErrorAction SilentlyContinue
+        if (-not $stillRunning) {
+            $dockerExited = $true
+            break
+        }
+        Start-Sleep -Seconds 1
     }
-    Start-Sleep -Seconds 1
-}
-if (-not $dockerExited) {
-    Write-Host "      [WARN] Docker Desktop did not exit within 25s; forcing remaining processes." -ForegroundColor Yellow
-    Get-Process -Name "Docker Desktop", "com.docker.backend" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    if (-not $dockerExited) {
+        Write-Host "      [WARN] Docker Desktop did not exit within 25s; forcing remaining processes." -ForegroundColor Yellow
+        Get-Process -Name "Docker Desktop", "com.docker.backend" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # 6. Shut down WSL2 to release cached RAM (skip if non-Docker dev distros are active unless -ForceWslShutdown).

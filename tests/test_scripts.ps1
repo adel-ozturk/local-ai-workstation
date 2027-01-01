@@ -661,6 +661,48 @@ try {
     Remove-Item -LiteralPath $wp9Dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# 16. WP10: Safe stop, .wslconfig.ai-stack-original preservation, restore, external container guard, -DryRun
+$wp10Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("ai_wp10_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path (Join-Path $wp10Dir "docker") -Force | Out-Null
+try {
+    $wp10Wsl = Join-Path $wp10Dir ".wslconfig"
+    $origContent = "[wsl2]`nmemory=6GB`nuserCustom=yes`n"
+    [System.IO.File]::WriteAllText($wp10Wsl, $origContent, [System.Text.UTF8Encoding]::new($false))
+
+    # Two Init-StackConfig runs must keep .wslconfig.ai-stack-original equal to the very first file
+    & $initPath -RootDir $wp10Dir -Modules "core,search" -Tier "T3" -WslMemoryGb 8 -WslConfigPath $wp10Wsl -SkipState | Out-Null
+    & $initPath -RootDir $wp10Dir -Modules "core,search" -Tier "T3" -WslMemoryGb 10 -WslConfigPath $wp10Wsl -SkipState | Out-Null
+    $origBak = "$wp10Wsl.ai-stack-original"
+    Assert-True ((Test-Path -LiteralPath $origBak) -and ((Get-Content -LiteralPath $origBak -Raw) -eq $origContent)) "WP10: two Init-StackConfig runs preserve original .wslconfig.ai-stack-original"
+
+    # -DryRun changes nothing
+    & $uninstallPath -RootDir $wp10Dir -RestoreWslConfig -WslConfigPath $wp10Wsl -DryRun | Out-Null
+    Assert-True ((Get-Content -LiteralPath $wp10Wsl -Raw) -match 'memory=10GB') "WP10: Uninstall -DryRun modifies nothing"
+
+    # User edits .wslconfig -> -RestoreWslConfig leaves it alone and exits non-zero
+    [System.IO.File]::AppendAllText($wp10Wsl, "extraUserSetting=1`n", [System.Text.UTF8Encoding]::new($false))
+    $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $uninstallPath -RootDir $wp10Dir -RestoreWslConfig -WslConfigPath $wp10Wsl 2>$null
+    Assert-True ($LASTEXITCODE -ne 0 -and ((Get-Content -LiteralPath $wp10Wsl -Raw) -match 'extraUserSetting=1')) "WP10: -RestoreWslConfig leaves user-edited .wslconfig intact and exits non-zero"
+
+    # Unedited .wslconfig -> -RestoreWslConfig restores original
+    & $initPath -RootDir $wp10Dir -Modules "core,search" -Tier "T3" -WslMemoryGb 8 -WslConfigPath $wp10Wsl -SkipState | Out-Null
+    & $uninstallPath -RootDir $wp10Dir -RestoreWslConfig -WslConfigPath $wp10Wsl | Out-Null
+    Assert-True ((Get-Content -LiteralPath $wp10Wsl -Raw) -eq $origContent) "WP10: -RestoreWslConfig restores original .wslconfig when unedited"
+
+    # Test-HasExternalDockerContainers from Stop-AI-Stack.ps1
+    $stopPath = Join-Path $repoRoot "scripts\Stop-AI-Stack.ps1"
+    $tokens = $null; $parseErrors = $null
+    $stopAst = [System.Management.Automation.Language.Parser]::ParseFile($stopPath, [ref]$tokens, [ref]$parseErrors)
+    foreach ($fn in $stopAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+        if ($fn.Name -eq "Test-HasExternalDockerContainers") { Invoke-Expression $fn.Extent.Text }
+    }
+    $extNone = @(Test-HasExternalDockerContainers -RunningContainers @("open-webui", "open-webui-searxng"))
+    $extSome = @(Test-HasExternalDockerContainers -RunningContainers @("open-webui", "my-postgres-dev"))
+    Assert-True ($extNone.Count -eq 0 -and $extSome.Count -eq 1 -and $extSome[0] -eq "my-postgres-dev") "WP10: Stop-AI-Stack detects non-stack Docker containers before stopping Docker Desktop"
+} finally {
+    Remove-Item -LiteralPath $wp10Dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1
