@@ -330,7 +330,8 @@ if ($Phase -eq "verify") {
         $verifyFwSig = (Get-Content -LiteralPath $fwSigFileVerify -Raw -ErrorAction SilentlyContinue).Trim()
         $hasVethNow = (@(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -like 'vEthernet*' })).Count -gt 0
         if ($verifyFwSig -like '*|pinned=False' -and $hasVethNow) {
-            Write-Host "[WARN] Firewall Allow rules were applied before WSL2 started (unpinned). Re-run '$fwScript' as Administrator (or '-Phase apply -Approved') to pin them to vEthernet*." -ForegroundColor Yellow
+            Write-Host "[ERROR] Firewall Allow rules were applied before WSL2 started (not pinned to vEthernet*). Re-run '$fwScript' as Administrator (or '-Phase apply -Approved') to pin them, then re-run '-Phase verify'." -ForegroundColor Red
+            exit 1
         }
     }
     & $testScript -RootDir $RootDir -Strict

@@ -726,6 +726,87 @@ if (Test-Path -LiteralPath $measurePath) {
     Assert-True ($dryOut -like '*"warm_runs":*5*') "WP13: Measure-Stack.ps1 -DryRun outputs structured JSON plan"
 }
 
+# --- Step 4 & Step 5 (Plan v2): atomic firewall replacement & narrow exe patterns ---
+$fwTestRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ai_step4_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $fwTestRoot -Force | Out-Null
+try {
+    # 1. Narrow exe patterns exclude com.docker.backend.exe and uv\python
+    $pats = @(Get-FirewallExePatterns -InstallRoot $fwTestRoot)
+    Assert-True (-not ($pats | Where-Object { 'C:\Program Files\Docker\Docker\resources\com.docker.backend.exe' -like $_ })) "Step4: Docker backend rule pattern removed"
+    Assert-True (-not ($pats | Where-Object { 'C:\Users\u\AppData\Roaming\uv\python\cpython-3.12\python.exe' -like $_ })) "Step4: uv python rule pattern removed"
+    Assert-True ($null -ne ($pats | Where-Object { 'C:\Users\u\AppData\Local\Programs\Ollama\ollama.exe' -like $_ })) "Step4: ollama.exe still matched"
+    Assert-True ($null -ne ($pats | Where-Object { (Join-Path $fwTestRoot 'ComfyUI-app\.venv\Scripts\python.exe') -like $_ })) "Step4: install-dir python.exe matched"
+
+    # 2. Failure halfway through NewRuleFn rolls back ONLY new rules and keeps old rules intact
+    $fwStore = [ordered]@{
+        "old-ai-1" = [pscustomobject]@{ Name = "old-ai-1"; DisplayName = "AI-Stack: Old Block"; Direction = "Inbound"; Action = "Block"; Enabled = "True"; Program = "" }
+        "old-ki-1" = [pscustomobject]@{ Name = "old-ki-1"; DisplayName = "KI-Setup: Legacy Rule"; Direction = "Inbound"; Action = "Block"; Enabled = "True"; Program = "" }
+    }
+    $script:fwNewCounter = 0
+    $failHalfway = $false
+    try {
+        [void](Invoke-FirewallRuleSync `
+            -InstallRoot $fwTestRoot `
+            -RuleSpecs @(@{ DisplayName = "AI-Stack: New 1" }, @{ DisplayName = "AI-Stack: New 2" }) `
+            -GetRulesFn { @($fwStore.Values) } `
+            -GetAppFilterFn { param($r) $r.Program } `
+            -DisableRuleFn { param($n) $fwStore[$n].Enabled = "False" } `
+            -NewRuleFn {
+                param($spec)
+                $script:fwNewCounter++
+                if ($script:fwNewCounter -eq 2) { throw "Simulated firewall error" }
+                $id = "new-$script:fwNewCounter"
+                $obj = [pscustomobject]@{ Name = $id; DisplayName = $spec.DisplayName; Direction = "Inbound"; Action = "Block"; Enabled = "True"; Program = "" }
+                $fwStore[$id] = $obj
+                return $obj
+            } `
+            -RemoveRuleFn { param($n) $fwStore.Remove($n) })
+    } catch {
+        $failHalfway = $true
+    }
+    Assert-True $failHalfway "Step4: halfway NewRule failure throws"
+    Assert-True ($fwStore.Contains("old-ai-1") -and $fwStore.Contains("old-ki-1")) "Step4: old AI-Stack and legacy KI-Setup rules preserved on rollback"
+    Assert-True (-not $fwStore.Contains("new-1")) "Step4: partially created new rule rolled back"
+
+    # 3. Full success removes old/legacy rules, keeps Docker & uv python allow rules enabled, disables Ollama & install-dir, and appends JSON
+    $fwStore["allow-docker"] = [pscustomobject]@{ Name = "allow-docker"; DisplayName = "Docker Desktop"; Direction = "Inbound"; Action = "Allow"; Enabled = "True"; Program = 'C:\Program Files\Docker\Docker\resources\com.docker.backend.exe' }
+    $fwStore["allow-uv"] = [pscustomobject]@{ Name = "allow-uv"; DisplayName = "Python"; Direction = "Inbound"; Action = "Allow"; Enabled = "True"; Program = 'C:\Users\u\AppData\Roaming\uv\python\cpython-3.12\python.exe' }
+    $fwStore["allow-ollama"] = [pscustomobject]@{ Name = "allow-ollama"; DisplayName = "ollama.exe"; Direction = "Inbound"; Action = "Allow"; Enabled = "True"; Program = 'C:\Users\u\AppData\Local\Programs\Ollama\ollama.exe' }
+    $fwStore["allow-comfy"] = [pscustomobject]@{ Name = "allow-comfy"; DisplayName = "comfy python"; Direction = "Inbound"; Action = "Allow"; Enabled = "True"; Program = (Join-Path $fwTestRoot 'ComfyUI-app\.venv\Scripts\python.exe') }
+    $recFile = Join-Path $fwTestRoot "state\disabled-firewall-rules.json"
+    New-Item -ItemType Directory -Path (Split-Path -Parent $recFile) -Force | Out-Null
+    Write-Utf8NoBomLf -Path $recFile -Content '{"schema_version":1,"rules":[{"name":"prev-rule","display_name":"Previous","program":"C:\\ollama.exe","disabled_at":"2026-01-01T00:00:00Z"}]}'
+    $script:fwNewCounter = 0
+    $syncOk = Invoke-FirewallRuleSync `
+        -InstallRoot $fwTestRoot `
+        -RuleSpecs @(@{ DisplayName = "AI-Stack: Final 1" }, @{ DisplayName = "AI-Stack: Final 2" }) `
+        -DisabledRecordPath $recFile `
+        -GetRulesFn { @($fwStore.Values) } `
+        -GetAppFilterFn { param($r) $r.Program } `
+        -DisableRuleFn { param($n) $fwStore[$n].Enabled = "False" } `
+        -NewRuleFn {
+            param($spec)
+            $script:fwNewCounter++
+            $id = "final-$script:fwNewCounter"
+            $obj = [pscustomobject]@{ Name = $id; DisplayName = $spec.DisplayName; Direction = "Inbound"; Action = "Block"; Enabled = "True"; Program = "" }
+            $fwStore[$id] = $obj
+            return $obj
+        } `
+        -RemoveRuleFn { param($n) $fwStore.Remove($n) }
+    Assert-True ($syncOk.CreatedCount -eq 2 -and (-not $fwStore.Contains("old-ai-1")) -and (-not $fwStore.Contains("old-ki-1"))) "Step4: old rules removed only after all new rules succeed"
+    Assert-True ($fwStore["allow-docker"].Enabled -eq "True") "Step4: Docker backend allow rule untouched"
+    Assert-True ($fwStore["allow-uv"].Enabled -eq "True") "Step4: uv python allow rule untouched"
+    Assert-True ($fwStore["allow-ollama"].Enabled -eq "False" -and $fwStore["allow-comfy"].Enabled -eq "False") "Step4: Ollama and install-dir allow rules disabled"
+    $recJson = Get-Content -LiteralPath $recFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-True (@($recJson.rules | Where-Object { $_.name -eq "prev-rule" }).Count -eq 1 -and @($recJson.rules).Count -eq 3) "Step4: disabled-firewall-rules.json appends instead of overwriting"
+
+    # 4. Step 5: verify fails (exit 1) rather than warns on unpinned vEthernet rules
+    $setupTxt = Get-Content -LiteralPath (Join-Path $repoRoot "scripts\Setup-AI-Workstation.ps1") -Raw -Encoding UTF8
+    Assert-True ($setupTxt -match "pinned=False.*-and \`$hasVethNow[\s\S]{0,400}exit 1") "Step5: -Phase verify exits 1 on unpinned vEthernet rules"
+} finally {
+    Remove-Item -LiteralPath $fwTestRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1

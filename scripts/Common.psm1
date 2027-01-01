@@ -887,4 +887,119 @@ function Get-MemoryBudget {
     }
 }
 
-Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Test-AdminExists, Resolve-EffectiveComposePlan, Get-MemoryBudget, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess
+function Get-FirewallExePatterns {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallRoot
+    )
+    $cleanRoot = $InstallRoot.TrimEnd('\', '/')
+    return @(
+        '*ollama*.exe',
+        "$cleanRoot\*"
+    )
+}
+
+function Invoke-FirewallRuleSync {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallRoot,
+
+        [Parameter(Mandatory = $true)]
+        [array]$RuleSpecs,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$GetRulesFn,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$GetAppFilterFn,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$DisableRuleFn,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$NewRuleFn,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$RemoveRuleFn,
+
+        [string]$DisabledRecordPath = ""
+    )
+    $patterns = @(Get-FirewallExePatterns -InstallRoot $InstallRoot)
+    if ([string]::IsNullOrWhiteSpace($DisabledRecordPath)) {
+        $DisabledRecordPath = Join-Path $InstallRoot "state\disabled-firewall-rules.json"
+    }
+
+    # 1. Create ALL new rules first; roll back only newly created rules if any fails.
+    $oldRules = @(& $GetRulesFn | Where-Object {
+        $_.DisplayName -like 'AI-Stack:*' -or $_.DisplayName -like 'KI-Setup:*'
+    })
+    $createdNames = New-Object System.Collections.Generic.List[string]
+    try {
+        foreach ($spec in $RuleSpecs) {
+            $created = & $NewRuleFn $spec
+            if ($created -and $created.Name) {
+                $createdNames.Add([string]$created.Name)
+            }
+        }
+    } catch {
+        foreach ($cn in $createdNames) {
+            try { & $RemoveRuleFn $cn } catch {}
+        }
+        throw "Failed to create firewall rule ($($_.Exception.Message)); rolled back $($createdNames.Count) new rule(s) and preserved existing rules."
+    }
+
+    # 2. Only AFTER all new rules succeed, remove old AI-Stack:* / legacy KI-Setup:* rules.
+    foreach ($old in $oldRules) {
+        if ($old -and $old.Name -and ($createdNames -notcontains [string]$old.Name)) {
+            & $RemoveRuleFn ([string]$old.Name)
+        }
+    }
+
+    # 3. Disable overly broad existing Allow rules ONLY for Ollama and executables inside this install root.
+    $recordedDisabled = New-Object System.Collections.Generic.List[object]
+    $seenRuleNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if (Test-Path -LiteralPath $DisabledRecordPath) {
+        try {
+            $prevRecs = Get-Content -LiteralPath $DisabledRecordPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($r in @($prevRecs.rules)) {
+                if ($r -and $r.name -and $seenRuleNames.Add([string]$r.name)) {
+                    $recordedDisabled.Add($r)
+                }
+            }
+        } catch {}
+    }
+
+    $openAllowRules = @(& $GetRulesFn | Where-Object {
+        $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and [string]$_.Enabled -eq 'True' -and
+        $_.DisplayName -notlike 'AI-Stack:*' -and $_.DisplayName -notlike 'KI-Setup:*'
+    })
+    foreach ($rule in $openAllowRules) {
+        $prog = [string](& $GetAppFilterFn $rule)
+        if ($prog -and ($patterns | Where-Object { $prog -like $_ })) {
+            & $DisableRuleFn ([string]$rule.Name)
+            if ($seenRuleNames.Add([string]$rule.Name)) {
+                $recordedDisabled.Add([ordered]@{
+                    name         = [string]$rule.Name
+                    display_name = [string]$rule.DisplayName
+                    program      = $prog
+                    disabled_at  = (Get-Date -Format "o")
+                })
+            }
+        }
+    }
+    if ($recordedDisabled.Count -gt 0) {
+        $recObj = [ordered]@{
+            schema_version = 1
+            updated_at     = (Get-Date -Format "o")
+            rules          = $recordedDisabled.ToArray()
+        }
+        Write-Utf8NoBomLf -Path $DisabledRecordPath -Content (($recObj | ConvertTo-Json -Depth 5) + "`n")
+    }
+    return @{
+        CreatedCount = $createdNames.Count
+        RemovedOld   = $oldRules.Count
+        DisabledAll  = $recordedDisabled.Count
+    }
+}
+
+Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Test-AdminExists, Resolve-EffectiveComposePlan, Get-MemoryBudget, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess, Get-FirewallExePatterns, Invoke-FirewallRuleSync

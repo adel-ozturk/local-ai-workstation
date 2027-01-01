@@ -79,70 +79,16 @@ function Get-InverseIpv4Ranges([string[]]$Cidrs) {
 $portScopeLabel = if ($LocalhostOnly) { "port $WebUiPort -> localhost only" } else { "port $WebUiPort -> $LanSubnet" }
 Write-Host "=== Applying Windows Firewall rules ($portScopeLabel, backends -> WSL2 only) ===" -ForegroundColor Cyan
 
-if (-not [string]::IsNullOrWhiteSpace($SetInterfacePrivate)) {
-    Set-NetConnectionProfile -InterfaceAlias $SetInterfacePrivate -NetworkCategory Private
-    Write-Host "[OK] Switched network interface '$SetInterfacePrivate' to Private profile" -ForegroundColor Green
+# Validate ALL parameters and compute ALL address ranges BEFORE touching any firewall rule.
+if ($WebUiPort -lt 1 -or $WebUiPort -gt 65535) {
+    throw "Invalid WebUiPort: $WebUiPort (must be 1..65535)"
 }
-
-# 1. Disable overly broad default "Query User" inbound Allow rules matched by executable path
-#    (avoids disabling unrelated local Python dev servers).
-$targetExePatterns = @(
-    '*ollama*.exe',
-    '*com.docker.backend.exe',
-    '*llama-server.exe',
-    '*\ComfyUI\.venv\*python*.exe',
-    '*\ComfyUI-app\.venv\*python*.exe',
-    '*\comfyui\.venv\*python*.exe',
-    '*\uv\python\*python*.exe'
-)
-$openRules = Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True -ErrorAction SilentlyContinue | Where-Object {
-    $_.DisplayName -notlike 'AI-Stack:*'
+if (-not $LocalhostOnly) {
+    [void](Get-InverseIpv4Ranges @($LanSubnet))
 }
 $resolvedRoot = Resolve-AiStackRoot -ScriptDir $PSScriptRoot -ExplicitRoot $RootDir
 $disabledRecordPath = Join-Path $resolvedRoot "state\disabled-firewall-rules.json"
-$recordedDisabled = New-Object System.Collections.Generic.List[object]
-$seenRuleNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-if (Test-Path -LiteralPath $disabledRecordPath) {
-    try {
-        $prevRecs = Get-Content -LiteralPath $disabledRecordPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        foreach ($r in @($prevRecs.rules)) {
-            if ($r -and $r.name -and $seenRuleNames.Add([string]$r.name)) {
-                $recordedDisabled.Add($r)
-            }
-        }
-    } catch {}
-}
 
-foreach ($rule in $openRules) {
-    $appFilter = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue
-    $prog = if ($appFilter) { [string]$appFilter.Program } else { "" }
-    if ($prog -and ($targetExePatterns | Where-Object { $prog -like $_ })) {
-        Disable-NetFirewallRule -Name $rule.Name
-        if ($seenRuleNames.Add([string]$rule.Name)) {
-            $recordedDisabled.Add([ordered]@{
-                name         = [string]$rule.Name
-                display_name = [string]$rule.DisplayName
-                program      = $prog
-                disabled_at  = (Get-Date -Format "o")
-            })
-        }
-        Write-Host "[OK] Disabled broad inbound rule '$($rule.DisplayName)' ($prog): $($rule.Name)" -ForegroundColor Yellow
-    }
-}
-if ($recordedDisabled.Count -gt 0) {
-    $recObj = [ordered]@{
-        schema_version = 1
-        updated_at     = (Get-Date -Format "o")
-        rules          = $recordedDisabled.ToArray()
-    }
-    Write-Utf8NoBomLf -Path $disabledRecordPath -Content (($recObj | ConvertTo-Json -Depth 5) + "`n")
-}
-
-# 2. Remove previous rules created by this script for idempotency.
-Get-NetFirewallRule -DisplayName 'AI-Stack:*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-
-# 3. Allow loopback + full WSL2 NAT pool (survives wsl --shutdown / reboot /20 rotation)
-#    while pinning Allow rules strictly to active vEthernet* adapters when present.
 $vEthIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
     $_.InterfaceAlias -like 'vEthernet*'
 })
@@ -159,7 +105,19 @@ if ($vEthAliases.Count -eq 0) {
 }
 Write-Host "[INFO] Allowed loopback/WSL2 subnets: $($wslSubnets -join ', ') (vEthernet interfaces: $(if ($vEthAliases.Count -gt 0) { $vEthAliases -join ', ' } else { 'none-detected-yet' }))" -ForegroundColor DarkCyan
 
-# 4. Allow Docker Desktop backend traffic from loopback/WSL2 only.
+$blockedNonDockerRanges = Get-InverseIpv4Ranges $wslSubnets
+$blockedNonLoopbackIpv6 = '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'
+$blockedNonLoopbackIpv4 = Get-InverseIpv4Ranges @()
+$blockedNonLanRanges = if (-not $LocalhostOnly) { Get-InverseIpv4Ranges @($LanSubnet) } else { @() }
+
+if (-not [string]::IsNullOrWhiteSpace($SetInterfacePrivate)) {
+    Set-NetConnectionProfile -InterfaceAlias $SetInterfacePrivate -NetworkCategory Private
+    Write-Host "[OK] Switched network interface '$SetInterfacePrivate' to Private profile" -ForegroundColor Green
+}
+
+# Build complete rule spec list before modifying Windows Firewall.
+$ruleSpecs = New-Object System.Collections.Generic.List[hashtable]
+
 $dockerExe = Join-Path $env:ProgramFiles 'Docker\Docker\resources\com.docker.backend.exe'
 if (Test-Path $dockerExe) {
     $dockerRuleParams = @{
@@ -171,14 +129,8 @@ if (Test-Path $dockerExe) {
         RemoteAddress = $wslSubnets
     }
     if ($vEthAliases.Count -gt 0) { $dockerRuleParams["InterfaceAlias"] = $vEthAliases }
-    New-NetFirewallRule @dockerRuleParams | Out-Null
-    Write-Host "[OK] Created: AI-Stack: Allow Docker Backend (WSL2 Internal)" -ForegroundColor Green
+    $ruleSpecs.Add($dockerRuleParams)
 }
-
-# 5. Host backends (Ollama 11434, ComfyUI 8188, llama-server 8085): loopback and active WSL2 vEthernet only.
-#    Compute the inverse block ranges dynamically from $wslSubnets so active vEthernet subnets are never blocked.
-$blockedNonDockerRanges = Get-InverseIpv4Ranges $wslSubnets
-$blockedNonLoopbackIpv6 = '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'
 
 foreach ($svc in @(
     @{ Name = 'Ollama';      Port = 11434 },
@@ -186,43 +138,43 @@ foreach ($svc in @(
     @{ Name = 'LlamaServer'; Port = 8085  }
 )) {
     foreach ($proto in @('TCP', 'UDP')) {
-        New-NetFirewallRule `
-            -DisplayName "AI-Stack: Block $($svc.Name) $($svc.Port) (Physical/VPN $proto)" `
-            -Direction Inbound `
-            -Action Block `
-            -Protocol $proto `
-            -LocalPort $svc.Port `
-            -Profile Any `
-            -InterfaceType Wired, Wireless, RemoteAccess | Out-Null
-
-        New-NetFirewallRule `
-            -DisplayName "AI-Stack: Block $($svc.Name) $($svc.Port) (Non-Docker/VPN $proto)" `
-            -Direction Inbound `
-            -Action Block `
-            -Protocol $proto `
-            -LocalPort $svc.Port `
-            -Profile Any `
-            -RemoteAddress $blockedNonDockerRanges | Out-Null
-
-        New-NetFirewallRule `
-            -DisplayName "AI-Stack: Block $($svc.Name) $($svc.Port) (Non-Loopback IPv6 $proto)" `
-            -Direction Inbound `
-            -Action Block `
-            -Protocol $proto `
-            -LocalPort $svc.Port `
-            -Profile Any `
-            -RemoteAddress $blockedNonLoopbackIpv6 | Out-Null
+        $ruleSpecs.Add(@{
+            DisplayName   = "AI-Stack: Block $($svc.Name) $($svc.Port) (Physical/VPN $proto)"
+            Direction     = 'Inbound'
+            Action        = 'Block'
+            Protocol      = $proto
+            LocalPort     = $svc.Port
+            Profile       = 'Any'
+            InterfaceType = @('Wired', 'Wireless', 'RemoteAccess')
+        })
+        $ruleSpecs.Add(@{
+            DisplayName   = "AI-Stack: Block $($svc.Name) $($svc.Port) (Non-Docker/VPN $proto)"
+            Direction     = 'Inbound'
+            Action        = 'Block'
+            Protocol      = $proto
+            LocalPort     = $svc.Port
+            Profile       = 'Any'
+            RemoteAddress = $blockedNonDockerRanges
+        })
+        $ruleSpecs.Add(@{
+            DisplayName   = "AI-Stack: Block $($svc.Name) $($svc.Port) (Non-Loopback IPv6 $proto)"
+            Direction     = 'Inbound'
+            Action        = 'Block'
+            Protocol      = $proto
+            LocalPort     = $svc.Port
+            Profile       = 'Any'
+            RemoteAddress = $blockedNonLoopbackIpv6
+        })
     }
-
-    New-NetFirewallRule `
-        -DisplayName "AI-Stack: Allow $($svc.Name) $($svc.Port) (Loopback)" `
-        -Direction Inbound `
-        -Action Allow `
-        -Protocol TCP `
-        -LocalPort $svc.Port `
-        -Profile Any `
-        -RemoteAddress '127.0.0.1/32' | Out-Null
-
+    $ruleSpecs.Add(@{
+        DisplayName   = "AI-Stack: Allow $($svc.Name) $($svc.Port) (Loopback)"
+        Direction     = 'Inbound'
+        Action        = 'Allow'
+        Protocol      = 'TCP'
+        LocalPort     = $svc.Port
+        Profile       = 'Any'
+        RemoteAddress = '127.0.0.1/32'
+    })
     $allowParams = @{
         DisplayName   = "AI-Stack: Allow $($svc.Name) $($svc.Port) (WSL2/Docker)"
         Direction     = 'Inbound'
@@ -233,75 +185,88 @@ foreach ($svc in @(
         RemoteAddress = $wslSubnets
     }
     if ($vEthAliases.Count -gt 0) { $allowParams["InterfaceAlias"] = $vEthAliases }
-    New-NetFirewallRule @allowParams | Out-Null
-
-    Write-Host "[OK] Restricted $($svc.Name) port $($svc.Port) to loopback and active WSL2 vEthernet (physical/VPN/IPv6 blocked)" -ForegroundColor Green
+    $ruleSpecs.Add($allowParams)
 }
 
-# 6. Open WebUI / Caddy entry point (port $WebUiPort TCP + UDP).
 if ($LocalhostOnly) {
-    $blockedNonLoopbackIpv4 = Get-InverseIpv4Ranges @()
     foreach ($proto in @('TCP', 'UDP')) {
-        New-NetFirewallRule `
-            -DisplayName "AI-Stack: Block Open WebUI $WebUiPort (Non-Loopback IPv4 $proto)" `
-            -Direction Inbound `
-            -Action Block `
-            -Protocol $proto `
-            -LocalPort $WebUiPort `
-            -Profile Any `
-            -RemoteAddress $blockedNonLoopbackIpv4 | Out-Null
-
-        New-NetFirewallRule `
-            -DisplayName "AI-Stack: Block Open WebUI $WebUiPort (Non-Loopback IPv6 $proto)" `
-            -Direction Inbound `
-            -Action Block `
-            -Protocol $proto `
-            -LocalPort $WebUiPort `
-            -Profile Any `
-            -RemoteAddress $blockedNonLoopbackIpv6 | Out-Null
+        $ruleSpecs.Add(@{
+            DisplayName   = "AI-Stack: Block Open WebUI $WebUiPort (Non-Loopback IPv4 $proto)"
+            Direction     = 'Inbound'
+            Action        = 'Block'
+            Protocol      = $proto
+            LocalPort     = $WebUiPort
+            Profile       = 'Any'
+            RemoteAddress = $blockedNonLoopbackIpv4
+        })
+        $ruleSpecs.Add(@{
+            DisplayName   = "AI-Stack: Block Open WebUI $WebUiPort (Non-Loopback IPv6 $proto)"
+            Direction     = 'Inbound'
+            Action        = 'Block'
+            Protocol      = $proto
+            LocalPort     = $WebUiPort
+            Profile       = 'Any'
+            RemoteAddress = $blockedNonLoopbackIpv6
+        })
     }
-    Write-Host "[OK] Firewall rules applied (port $WebUiPort -> localhost only, ports 11434/8188/8085 -> WSL2 only, non-loopback IPv6 blocked)." -ForegroundColor Green
 } else {
-    $blockedNonLanRanges = Get-InverseIpv4Ranges @($LanSubnet)
     $lanInterfaces = if ($AllowAllPrivateInterfaces) { 'Any' } else { @('Wired', 'Wireless') }
     foreach ($proto in @('TCP', 'UDP')) {
-        New-NetFirewallRule `
-            -DisplayName "AI-Stack: Allow Open WebUI $WebUiPort (LAN Private $proto)" `
-            -Direction Inbound `
-            -Action Allow `
-            -Protocol $proto `
-            -LocalPort $WebUiPort `
-            -Profile Private `
-            -InterfaceType $lanInterfaces `
-            -RemoteAddress $LanSubnet | Out-Null
-
-        New-NetFirewallRule `
-            -DisplayName "AI-Stack: Block Open WebUI $WebUiPort (Public & Domain $proto)" `
-            -Direction Inbound `
-            -Action Block `
-            -Protocol $proto `
-            -LocalPort $WebUiPort `
-            -Profile @('Public', 'Domain') `
-            -RemoteAddress Any | Out-Null
-
-        New-NetFirewallRule `
-            -DisplayName "AI-Stack: Block Open WebUI $WebUiPort (Non-LAN/VPN $proto)" `
-            -Direction Inbound `
-            -Action Block `
-            -Protocol $proto `
-            -LocalPort $WebUiPort `
-            -Profile Private `
-            -RemoteAddress $blockedNonLanRanges | Out-Null
-
-        New-NetFirewallRule `
-            -DisplayName "AI-Stack: Block Open WebUI $WebUiPort (Non-Loopback IPv6 $proto)" `
-            -Direction Inbound `
-            -Action Block `
-            -Protocol $proto `
-            -LocalPort $WebUiPort `
-            -Profile Any `
-            -RemoteAddress $blockedNonLoopbackIpv6 | Out-Null
+        $ruleSpecs.Add(@{
+            DisplayName   = "AI-Stack: Allow Open WebUI $WebUiPort (LAN Private $proto)"
+            Direction     = 'Inbound'
+            Action        = 'Allow'
+            Protocol      = $proto
+            LocalPort     = $WebUiPort
+            Profile       = 'Private'
+            InterfaceType = $lanInterfaces
+            RemoteAddress = $LanSubnet
+        })
+        $ruleSpecs.Add(@{
+            DisplayName   = "AI-Stack: Block Open WebUI $WebUiPort (Public & Domain $proto)"
+            Direction     = 'Inbound'
+            Action        = 'Block'
+            Protocol      = $proto
+            LocalPort     = $WebUiPort
+            Profile       = @('Public', 'Domain')
+            RemoteAddress = 'Any'
+        })
+        $ruleSpecs.Add(@{
+            DisplayName   = "AI-Stack: Block Open WebUI $WebUiPort (Non-LAN/VPN $proto)"
+            Direction     = 'Inbound'
+            Action        = 'Block'
+            Protocol      = $proto
+            LocalPort     = $WebUiPort
+            Profile       = 'Private'
+            RemoteAddress = $blockedNonLanRanges
+        })
+        $ruleSpecs.Add(@{
+            DisplayName   = "AI-Stack: Block Open WebUI $WebUiPort (Non-Loopback IPv6 $proto)"
+            Direction     = 'Inbound'
+            Action        = 'Block'
+            Protocol      = $proto
+            LocalPort     = $WebUiPort
+            Profile       = 'Any'
+            RemoteAddress = $blockedNonLoopbackIpv6
+        })
     }
+}
+
+# Legacy KI-Setup:* cleanup for early installs happens inside Invoke-FirewallRuleSync after new rules succeed.
+$syncRes = Invoke-FirewallRuleSync `
+    -InstallRoot $resolvedRoot `
+    -RuleSpecs $ruleSpecs.ToArray() `
+    -DisabledRecordPath $disabledRecordPath `
+    -GetRulesFn { Get-NetFirewallRule -ErrorAction SilentlyContinue } `
+    -GetAppFilterFn { param($r) $af = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue; if ($af) { [string]$af.Program } else { "" } } `
+    -DisableRuleFn { param($name) Disable-NetFirewallRule -Name $name } `
+    -NewRuleFn { param($spec) New-NetFirewallRule @spec } `
+    -RemoveRuleFn { param($name) Remove-NetFirewallRule -Name $name -ErrorAction SilentlyContinue }
+
+Write-Host "[OK] Firewall rules replaced atomically (created=$($syncRes.CreatedCount), removed_old=$($syncRes.RemovedOld), disabled_recorded=$($syncRes.DisabledAll))." -ForegroundColor Green
+if ($LocalhostOnly) {
+    Write-Host "[OK] Firewall rules applied (port $WebUiPort -> localhost only, ports 11434/8188/8085 -> WSL2 only, non-loopback IPv6 blocked)." -ForegroundColor Green
+} else {
     Write-Host "[OK] Firewall rules applied (port $WebUiPort -> $LanSubnet, ports 11434/8188/8085 -> WSL2 only, non-loopback IPv6 blocked)." -ForegroundColor Green
 }
 

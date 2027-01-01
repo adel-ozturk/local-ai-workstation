@@ -66,8 +66,12 @@ jobs:
             echo "Forbidden file tracked in git"
             exit 1
           fi
-          if git grep -nE '192\.168\.17[789]\.|[A-Za-z0-9_-]+\.fritz\.box|D:[/\\]AI|Start-KI-Stack\.ps1|Stop-KI-Stack\.ps1|KI-Setup:|open-webui[/\\]docker-compose\.yml|PUBLIC_AGENTS\.md' -- ':!tests/test_repo_invariants.py' ':!.github/workflows/ci.yml'; then
+          if git grep -nE '192\.168\.17[789]\.|[A-Za-z0-9_-]+\.fritz\.box|D:[/\\]AI|Start-KI-Stack\.ps1|Stop-KI-Stack\.ps1|open-webui[/\\]docker-compose\.yml|PUBLIC_AGENTS\.md' -- ':!tests/test_repo_invariants.py' ':!.github/workflows/ci.yml'; then
             echo "Private LAN, drive, or workspace leftover found in tracked files"
+            exit 1
+          fi
+          if git grep -n 'KI-Setup:' -- ':!tests/test_repo_invariants.py' ':!.github/workflows/ci.yml' ':!scripts/Common.psm1' ':!scripts/harden_firewall.ps1' ':!scripts/Uninstall-AI-Stack.ps1' ':!tests/test_scripts.ps1'; then
+            echo "Unexpected KI-Setup: leftover outside legacy firewall cleanup"
             exit 1
           fi
 

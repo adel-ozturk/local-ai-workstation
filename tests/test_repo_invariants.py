@@ -91,7 +91,10 @@ def test_firewall_script_dynamic_ranges_and_ipv6_block():
     assert "::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" in fw
     assert "Get-NetFirewallApplicationFilter" in fw
     assert "AI-Stack:" in fw
-    assert "ComfyUI-app" in fw
+    assert "Invoke-FirewallRuleSync" in fw
+    common = resolve_repo_path("scripts/Common.psm1").read_text(encoding="utf-8")
+    assert "com.docker.backend.exe" not in common.split("function Get-FirewallExePatterns")[1].split("function Invoke-FirewallRuleSync")[0]
+    assert "\\uv\\python\\" not in common.split("function Get-FirewallExePatterns")[1].split("function Invoke-FirewallRuleSync")[0]
 
 
 def test_sync_script_loads_external_vram_arbitrator():
@@ -251,6 +254,13 @@ def test_no_private_workspace_leftovers():
                 continue
             text = path.read_text(encoding="utf-8", errors="ignore")
             for needle in forbidden:
+                if needle == "KI-Setup:" and rel in {
+                    "scripts/Common.psm1",
+                    "scripts/harden_firewall.ps1",
+                    "scripts/Uninstall-AI-Stack.ps1",
+                    "tests/test_scripts.ps1",
+                }:
+                    continue
                 if needle in text:
                     hits.append(f"{rel}: {needle}")
     assert hits == [], f"Private workspace leftovers found: {hits}"
