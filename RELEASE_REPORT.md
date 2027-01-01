@@ -52,8 +52,12 @@ Executed from a clean local clone of `release/1.5.0` (`$env:TEMP\local-ai-workst
 - [x] **PSScriptAnalyzer (`Invoke-ScriptAnalyzer` via `pwsh` 7.7.1):** `0 issues` across `scripts`, `llama-server`, and `tests/test_scripts.ps1`.
 - [x] **Docker `build-and-smoke` (Docker Desktop 29.10.1):** `local/mcp-tools:ci`, `local/tts-router:ci`, and `local/jupyter-sandbox:ci` all built cleanly with `pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt`; smoke checks passed (`mcp-tools` rejected `MCP_TOOLSET=bogus` with exit 1, `tts-router` detected `'de'` via `lingua`, `jupyter-sandbox` rejected placeholder `JUPYTER_TOKEN` with exit 1).
 - [x] **Docker real-container integration (`tests/ci/run_integration_test.py` in isolated Compose project `ai-v150-int`):** `[OK] All CI integration checks passed.` Verified real Open WebUI v0.14.0 boot, idempotent `sync_webui_config.py` (59 keys, 2 runs), user OpenAI provider survival, `local-mcp-web`/`local-mcp-workspace` registration, `chat.tool_permissions`, `internal: true` isolation on `jupyter` and `mcp-workspace` (no outbound internet and no `host.docker.internal:11434`), and live Jupyter kernel API creation.
-- [x] **WP1 live Docker loopback probe (`Test-DockerLoopbackReachable`):** Returned `True` on Windows 11 + Docker Desktop 29.10.1.
-- [ ] **UAC / Windows Firewall, live GPU stack, and remote GitHub Actions CI run:** **NOT VERIFIED** (not executed in this session to avoid modifying the live workstation or pushing to GitHub).
+- [x] **WP1 live Docker loopback probe & Windows Firewall check:** `Test-DockerLoopbackReachable` returned `True` on Windows 11 + Docker Desktop 29.10.1; `Test-BackendFirewallRules` returned `True` against the live host firewall ruleset.
+- [x] **WP3 live offline Docling PDF conversion on `rag_net` (`internal: true`):** Booted `docling` + `open-webui` in isolated Compose project `ai-v150-rag` with `docker-compose.bootstrap.yml`, converted a generated PDF (`DOCLING_CONVERT_OK`), restarted without `bootstrap.yml` (`rag_net` `internal: true`), confirmed `docling` is blocked from outbound internet, and verified offline PDF conversion returned `DOCLING_CONVERT_OK`.
+- [x] **WP8 live `vram_arbitrator.py` v1.3.0 against real Ollama (`127.0.0.1:11434`):** Verified `reject` policy raises `GpuBusyError` when `comfy_busy=True`, and `wait` policy polls and succeeds in `1.0s` once `comfy_busy` clears.
+- [x] **WP9 live Open WebUI v0.14.0 low-RAM mode (`docker-compose.lowram.yml`, `LOW_RAM_MODE=true`):** Booted cleanly (`200`), `sync_webui_config.py` synced 57 keys (`modules=core,rag`) with `rag.reranking_model=''` and `ENABLE_RAG_HYBRID_SEARCH=False`.
+- [x] **WP13 live GPU benchmark (`scripts/Measure-Stack.ps1 -Workloads chat,vram -ChatModel gemma4:e4b -WarmRuns 5`):** Real run on `NVIDIA GeForce RTX 4070 SUPER` (`12282 MiB` VRAM, driver `610.88`, CUDA `13.3`, `i5-14400F`, `32 GiB` RAM, Ollama `0.40.26`): `vram_idle_mib=889`, `vram_used_mib=5753`, `cold_run=177.05 tok/s`, `warm_runs=[158.64, 169.18, 180.16, 182.09, 176.94]` (`min=158.64`, `median=176.94`, `max=182.09 tok/s`).
+- [ ] **UAC-elevated firewall writes (`harden_firewall.ps1`, `Setup-AI-Workstation.ps1 -Phase apply -Approved`) and remote GitHub Actions CI run:** **NOT VERIFIED** (current shell is non-elevated `IsAdmin=False`, and `release/1.5.0` has not been pushed to GitHub).
 
 ---
 
@@ -61,8 +65,8 @@ Executed from a clean local clone of `release/1.5.0` (`$env:TEMP\local-ai-workst
 
 | Item | Reason |
 |---|---|
-| Windows Firewall / UAC elevation (`scripts/harden_firewall.ps1`, `Setup-AI-Workstation.ps1 -Phase apply -Approved`) | Requires interactive UAC elevation and modifies live host firewall, `OLLAMA_HOST`, and `.wslconfig`. |
-| Live GPU / VRAM arbitration, Ollama, llama-server, ComfyUI, Docling offline PDF, and `scripts/Measure-Stack.ps1` real runs | Live GPU stack not restarted/modified in this session (`Measure-Stack.ps1` verified via `-DryRun` and unit tests). |
+| UAC-elevated Windows Firewall & host setup writes (`scripts/harden_firewall.ps1`, `Setup-AI-Workstation.ps1 -Phase apply -Approved`) | Shell is non-elevated (`IsAdmin=False`) and interactive UAC elevation would modify live host firewall rules, `OLLAMA_HOST`, and `.wslconfig`. (Read-only `Test-BackendFirewallRules` was verified live and returned `True`.) |
+| Live ComfyUI image generation (`Measure-Stack.ps1 -Workloads image`) & Open WebUI image tool-call UI follow-up | ComfyUI was not running on host port `8188` during this session. |
 | Remote GitHub Actions CI workflow execution | Branch `release/1.5.0` has not been pushed to GitHub (all local equivalents of the CI jobs were executed and passed). |
 
 ---
@@ -72,9 +76,9 @@ Executed from a clean local clone of `release/1.5.0` (`$env:TEMP\local-ai-workst
 | `[VERIFY]` Item | Result / Fallback |
 |---|---|
 | **WP1:** Docker-to-host loopback probe (`host.docker.internal` -> `127.0.0.1`) | **VERIFIED (`True`)** live via `Test-DockerLoopbackReachable` on Windows 11 + Docker Desktop 29.10.1. `127.0.0.1` default backend bind works without requiring `0.0.0.0`. |
-| **WP3:** Docling offline PDF conversion on `rag_net` (`internal: true`) | **NOT VERIFIED** live. Added `docker/docker-compose.bootstrap.yml` and `-BootstrapOnline` flow in `Start-AI-Stack.ps1` to pre-warm Docling/Hugging Face caches before normal offline `internal: true` runs. |
-| **WP8:** Open WebUI image tool-call follow-up after `GpuBusyError` | **NOT VERIFIED** live. `vram_arbitrator.py` v1.3.0 raises `GpuBusyError` outside the broad `except` in `inlet` (verified by unit tests) so Open WebUI surfaces the busy message cleanly instead of silently proceeding. |
-| **WP9:** Open WebUI hybrid search with empty `RAG_RERANKING_MODEL` | **NOT VERIFIED** live. Applied the conservative fallback: `LOW_RAM_MODE=true` sets `RAG_RERANKING_MODEL=` (empty) and `ENABLE_RAG_HYBRID_SEARCH=False`, and `Start-AI-Stack.ps1` / `Test-AI-Stack.ps1` skip reranker checks in low-RAM mode. |
+| **WP3:** Docling offline PDF conversion on `rag_net` (`internal: true`) | **VERIFIED** live in isolated project `ai-v150-rag`: warmed via `docker-compose.bootstrap.yml`, restarted on `internal: true` `rag_net`, confirmed outbound internet blocked, and offline PDF conversion returned `DOCLING_CONVERT_OK`. |
+| **WP8:** `vram_arbitrator.py` v1.3.0 arbitration & Open WebUI image tool-call follow-up | **PARTIALLY VERIFIED** live: `reject` policy raised `GpuBusyError` and `wait` policy polled and succeeded in `1.0s` against real Ollama (`127.0.0.1:11434`); end-to-end Open WebUI chat UI image tool-call follow-up with live ComfyUI (`8188`) remains **NOT VERIFIED**. |
+| **WP9:** Open WebUI low-RAM mode with empty `RAG_RERANKING_MODEL` | **VERIFIED** live: `open-webui` v0.14.0 with `docker-compose.lowram.yml` (`LOW_RAM_MODE=true`, `RAG_RERANKING_MODEL=""`, `ENABLE_RAG_HYBRID_SEARCH=False`) booted cleanly (`200`) and synced 57 keys (`rag.reranking_model=''`). |
 
 ---
 
