@@ -288,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
             for e in errs:
                 print(f"[FAIL] {e}", file=sys.stderr)
             return 1
-        args.catalog.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
+        args.catalog.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8", newline="\n")
         print(f"[OK] Updated {args.catalog} to schema_version=3 ({len(iter_catalog_asset_refs(updated))} assets)")
         return 0
 

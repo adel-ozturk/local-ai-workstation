@@ -113,6 +113,7 @@ def sync_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         monkeypatch.setitem(sys.modules, name, mod)
 
     mod = load_project_module("sync_webui_config_test", "docker/sync_webui_config.py")
+    mod.SYNC_STATE_PATH = tmp_path / ".ai-stack-sync.json"
     db_path = tmp_path / "webui.db"
     _init_webui_db(db_path)
     return mod, store, upserts, db_path
@@ -426,3 +427,74 @@ def test_sync_defaults_tts_voice_for_single_custom_language(sync_env, monkeypatc
 
     asyncio.run(mod.sync())
     assert store["audio.tts.voice"] == "siwis"
+
+
+def test_sync_wp6_respects_user_edits_providers_grants_and_locked_keys(sync_env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys):
+    mod, store, _, db_path = sync_env
+    mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_api.json").parent
+    orig_preset = mod._sync_model_preset
+    orig_filter = mod._sync_vram_arbitrator_filter
+    orig_deact = mod._deactivate_vram_arbitrator_filter
+    monkeypatch.setattr(mod, "_sync_model_preset", lambda **kw: orig_preset(**{**kw, "db_path": str(db_path)}))
+    monkeypatch.setattr(mod, "_sync_vram_arbitrator_filter", lambda: orig_filter(db_path=str(db_path)))
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: orig_deact(db_path=str(db_path)))
+
+    # First run on an existing v1.4.1 DB (no state file yet) with a user-added OpenAI provider
+    store["openai.api_base_urls"] = ["https://api.example.com/v1"]
+    store["openai.api_keys"] = ["sk-user-secret"]
+    store["openai.api_configs"] = {"0": {"enable": True, "tags": [{"name": "custom"}]}}
+    monkeypatch.setenv("AI_STACK_MODULES", "core,rag,heavy-llm,sandbox")
+    monkeypatch.setenv("OPENAI_API_KEY", "stack-llama-key")
+    monkeypatch.setenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "stack-jup-token")
+
+    asyncio.run(mod.sync())
+    assert store["openai.enable"] is True
+    assert store["openai.api_base_urls"] == ["http://host.docker.internal:8085/v1", "https://api.example.com/v1"]
+    assert store["openai.api_keys"] == ["stack-llama-key", "sk-user-secret"]
+    assert store["openai.api_configs"]["1"]["tags"] == [{"name": "custom"}]
+
+    # State file must NEVER contain plaintext secrets
+    state_raw = mod.SYNC_STATE_PATH.read_text(encoding="utf-8")
+    assert "stack-llama-key" not in state_raw
+    assert "stack-jup-token" not in state_raw
+    assert "sk-user-secret" not in state_raw
+
+    # User edits rag.top_k, removes public grant on qwen4-35b-a3b, and tries to weaken security-locked keys
+    store["rag.top_k"] = 42
+    store["ui.enable_signup"] = True
+    store["web.loader.ssl_verification"] = False
+    store["chat.tool_permissions.enable"] = False
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("DELETE FROM access_grant WHERE resource_id='qwen4-35b-a3b'")
+    conn.commit()
+    conn.close()
+
+    # Turn heavy-llm OFF -> user OpenAI provider survives and openai.enable stays True
+    monkeypatch.setenv("AI_STACK_MODULES", "core,rag,sandbox")
+    asyncio.run(mod.sync())
+    out = capsys.readouterr().out
+    assert "[KEEP] rag.top_k" in out
+    assert store["rag.top_k"] == 42
+    assert store["ui.enable_signup"] is False
+    assert store["web.loader.ssl_verification"] is True
+    assert store["chat.tool_permissions.enable"] is True
+    assert store["openai.enable"] is True
+    assert store["openai.api_base_urls"] == ["https://api.example.com/v1"]
+    assert store["openai.api_configs"]["0"]["tags"] == [{"name": "custom"}]
+
+    # Turn heavy-llm back ON -> user provider still survives, removed public grant stays removed
+    monkeypatch.setenv("AI_STACK_MODULES", "core,rag,heavy-llm,sandbox")
+    asyncio.run(mod.sync())
+    assert set(store["openai.api_base_urls"]) == {"http://host.docker.internal:8085/v1", "https://api.example.com/v1"}
+    conn = sqlite3.connect(str(db_path))
+    grant_cnt = conn.execute("SELECT COUNT(*) FROM access_grant WHERE resource_id='qwen4-35b-a3b'").fetchone()[0]
+    conn.close()
+    assert grant_cnt == 0
+
+    # --reset-managed restores rag.top_k and public grant
+    asyncio.run(mod.sync(reset_managed=True))
+    assert store["rag.top_k"] == 20
+    conn = sqlite3.connect(str(db_path))
+    grant_cnt_reset = conn.execute("SELECT COUNT(*) FROM access_grant WHERE resource_id='qwen4-35b-a3b'").fetchone()[0]
+    conn.close()
+    assert grant_cnt_reset == 1

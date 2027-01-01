@@ -1,12 +1,13 @@
 """Idempotent configuration sync for Open WebUI v0.14.0 SQLite config store.
 
-Keeps ComfyUI image/video connections, MCP tool server (admin-only), air-gapped
-Jupyter code execution (admin-only), CPU voice routing, SearXNG, Docling RAG,
-model presets, and the global vram_arbitrator filter in sync while preserving
-user accounts, chats, and extra UI-added MCP servers.
+Respects user edits via 3-way merge state stored in /app/backend/data/.ai-stack-sync.json
+(with secret values hashed), merges stack-managed OpenAI/image/video/MCP connections
+without overwriting user-added entries, and enforces security-locked settings.
 """
 
+import argparse
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 if "/app/backend" not in sys.path:
     sys.path.insert(0, "/app/backend")
@@ -24,6 +26,29 @@ from open_webui.utils.images.connections import PUBLIC_ACCESS_GRANTS, normalize_
 from open_webui.utils.videos.connections import normalize_video_connection
 
 WORKFLOWS_DIR = Path("/app/workflows")
+SYNC_STATE_PATH = Path("/app/backend/data/.ai-stack-sync.json")
+
+LLAMA_SERVER_OPENAI_URL = "http://host.docker.internal:8085/v1"
+MANAGED_IMAGE_IDS = frozenset({"comfyui-zimage", "comfyui-zimage-gguf", "comfyui-chroma", "comfyui-qwen-edit"})
+MANAGED_VIDEO_IDS = frozenset({"comfyui-video-14b"})
+MANAGED_MCP_IDS = frozenset({"local-mcp-tools", "local-mcp-web", "local-mcp-workspace"})
+
+SECURITY_LOCKED_KEYS = frozenset({
+    "ui.enable_signup",
+    "ui.default_user_role",
+    "ui.enable_community_sharing",
+    "code_execution.jupyter.url",
+    "code_execution.jupyter.auth",
+    "code_execution.jupyter.auth_token",
+    "code_interpreter.jupyter.url",
+    "code_interpreter.jupyter.auth",
+    "code_interpreter.jupyter.auth_token",
+    "web.loader.ssl_verification",
+    "web.search.trust_env",
+    "chat.tool_permissions.enable",
+    "chat.tool_permissions.auto.enable",
+    "tool_server.connections",
+})
 
 DEFAULT_MODULES = (
     "core",
@@ -80,7 +105,86 @@ def _require_env(var_name: str, label: str) -> str:
     return val
 
 
-async def sync() -> None:
+def _is_secret_key(key: str) -> bool:
+    low = key.lower()
+    return any(tok in low for tok in ("token", "key", "secret", "password"))
+
+
+def _encode_state_value(key: str, val: Any) -> Any:
+    if _is_secret_key(key):
+        raw = json.dumps(val, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return {"__sha256__": hashlib.sha256(raw).hexdigest()}
+    return val
+
+
+def _load_sync_state(state_path: Path | None = None) -> dict[str, Any]:
+    path = state_path or SYNC_STATE_PATH
+    if not path.is_file():
+        return {"schema_version": 1, "keys": {}, "models": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("schema_version", 1)
+            data.setdefault("keys", {})
+            data.setdefault("models", {})
+            return data
+    except Exception:
+        pass
+    return {"schema_version": 1, "keys": {}, "models": {}}
+
+
+def _save_sync_state(state: dict[str, Any], state_path: Path | None = None) -> None:
+    path = state_path or SYNC_STATE_PATH
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    except OSError:
+        pass
+
+
+def _merge_openai_providers(
+    existing_urls: list[str],
+    existing_keys: list[str],
+    existing_configs: dict[str, Any],
+    heavy_llm_enabled: bool,
+    llama_api_key: str,
+) -> tuple[bool, list[str], list[str], dict[str, Any]]:
+    """Merge the stack's llama-server provider without disturbing user-added OpenAI providers."""
+    urls = list(existing_urls or [])
+    keys = list(existing_keys or [])
+    configs = dict(existing_configs or {})
+    while len(keys) < len(urls):
+        keys.append("")
+
+    entries: list[tuple[str, str, dict[str, Any]]] = []
+    stack_idx: int | None = None
+    for idx, url in enumerate(urls):
+        cfg = dict(configs.get(str(idx)) or {})
+        if isinstance(url, str) and url.rstrip("/") == LLAMA_SERVER_OPENAI_URL.rstrip("/"):
+            stack_idx = len(entries)
+            continue
+        entries.append((url, keys[idx], cfg))
+
+    if heavy_llm_enabled:
+        stack_cfg = {
+            "enable": True,
+            "tags": [{"name": "llama-server"}],
+            "prefix_id": "",
+            "model_ids": [],
+            "connection_type": "local",
+            "auth_type": "bearer",
+        }
+        insert_at = stack_idx if stack_idx is not None else 0
+        entries.insert(insert_at, (LLAMA_SERVER_OPENAI_URL, llama_api_key, stack_cfg))
+
+    new_urls = [e[0] for e in entries]
+    new_keys = [e[1] for e in entries]
+    new_configs = {str(i): e[2] for i, e in enumerate(entries)}
+    openai_enable = bool(new_urls)
+    return openai_enable, new_urls, new_keys, new_configs
+
+
+async def sync(reset_managed: bool = False, state_path: Path | None = None) -> None:
     modules = _enabled_modules()
     rag_enabled = "rag" in modules
     search_enabled = "search" in modules
@@ -106,15 +210,18 @@ async def sync() -> None:
     voice_model_id = os.environ.get("VOICE_MODEL_ID", "gemma4-voice:e4b").strip()
     heavy_llm_presets = _parse_csv_env("HEAVY_LLM_PRESETS", DEFAULT_HEAVY_LLM_PRESETS)
 
-    # 1. Dedicated image connections (only for enabled ComfyUI pipelines).
-    img_conns: list[dict] = []
+    state = _load_sync_state(state_path)
+    state_keys: dict[str, Any] = state["keys"]
+
+    # 1. Dedicated image connections (only for enabled ComfyUI pipelines; preserve user-added connections).
+    stack_img_conns: list[dict] = []
     default_img_model = ""
     default_edit_model = ""
     has_img_gen = False
     has_img_edit = False
 
     if "z-image" in pipelines:
-        img_conns.append(
+        stack_img_conns.append(
             normalize_image_connection({
                 "id": "comfyui-zimage",
                 "name": "ComfyUI Z-Image-Turbo (Fast, 8 Steps)",
@@ -146,7 +253,7 @@ async def sync() -> None:
             default_img_model = "comfyui-zimage:z_image_turbo_bf16.safetensors"
 
     if "z-image-gguf" in pipelines:
-        img_conns.append(
+        stack_img_conns.append(
             normalize_image_connection({
                 "id": "comfyui-zimage-gguf",
                 "name": "ComfyUI Z-Image-Turbo GGUF (8 GB VRAM, 8 Steps)",
@@ -178,7 +285,7 @@ async def sync() -> None:
             default_img_model = "comfyui-zimage-gguf:z-image-turbo-Q4_K_M.gguf"
 
     if "chroma" in pipelines:
-        img_conns.append(
+        stack_img_conns.append(
             normalize_image_connection({
                 "id": "comfyui-chroma",
                 "name": "ComfyUI Chroma1-HD (Detail, 20 Steps)",
@@ -211,7 +318,7 @@ async def sync() -> None:
             default_img_model = "comfyui-chroma:Chroma1-HD-Q4_K_M.gguf"
 
     if "qwen-edit" in pipelines:
-        img_conns.append(
+        stack_img_conns.append(
             normalize_image_connection({
                 "id": "comfyui-qwen-edit",
                 "name": "ComfyUI Qwen-Image-Edit (4-Step Edit)",
@@ -237,11 +344,16 @@ async def sync() -> None:
         has_img_edit = True
         default_edit_model = "comfyui-qwen-edit:Qwen_Image_Edit-Q4_K_M.gguf"
 
-    # 2. ComfyUI video connection (Wan 2.2 T2V-A14B MoE Q4_K_M + LightX2V 6-step + MMAudio 44k v2).
-    vid_conns: list[dict] = []
+    existing_img_conns = await Config.get("images.connections", []) or []
+    user_img_conns = [c for c in existing_img_conns if c.get("id") not in MANAGED_IMAGE_IDS]
+    img_conns = stack_img_conns + user_img_conns
+    any_img_gen = has_img_gen or bool(user_img_conns)
+
+    # 2. ComfyUI video connection (preserve user-added video connections).
+    stack_vid_conns: list[dict] = []
     default_vid_model = ""
     if "wan-video" in pipelines:
-        vid_conns.append(
+        stack_vid_conns.append(
             normalize_video_connection({
                 "id": "comfyui-video-14b",
                 "name": "ComfyUI Wan 2.2 14B MoE + Audio (960x544, 5s)",
@@ -274,13 +386,15 @@ async def sync() -> None:
         )
         default_vid_model = "comfyui-video-14b:Wan2.2-T2V-A14B-Q4_K_M"
 
+    existing_vid_conns = await Config.get("videos.connections", []) or []
+    user_vid_conns = [c for c in existing_vid_conns if c.get("id") not in MANAGED_VIDEO_IDS]
+    vid_conns = stack_vid_conns + user_vid_conns
+
     # 3. Split Streamable-HTTP MCP tool servers (admin-only: access_grants=[]).
-    # Migrate legacy local-mcp-tools while preserving user-added MCP connections.
-    managed_mcp_ids = {"local-mcp-tools", "local-mcp-web", "local-mcp-workspace"}
     existing_tools = await Config.get("tool_server.connections", []) or []
     other_tools = [
         t for t in existing_tools
-        if (t.get("info") or {}).get("id") not in managed_mcp_ids
+        if (t.get("info") or {}).get("id") not in MANAGED_MCP_IDS
     ]
     if sandbox_enabled:
         local_mcp_web = {
@@ -325,16 +439,24 @@ async def sync() -> None:
     else:
         tool_connections = other_tools
 
-    # 4. User permissions: regular users get enabled chat/web/image/video; code interpreter stays admin-only.
-    perms = await Config.get("user.permissions") or {}
+    # 4. Merge OpenAI providers (preserve user-added providers and re-index api_configs).
+    openai_enable, openai_urls, openai_keys, openai_configs = _merge_openai_providers(
+        existing_urls=await Config.get("openai.api_base_urls", []) or [],
+        existing_keys=await Config.get("openai.api_keys", []) or [],
+        existing_configs=await Config.get("openai.api_configs", {}) or {},
+        heavy_llm_enabled=heavy_llm_enabled,
+        llama_api_key=llama_api_key,
+    )
+
+    # 5. User permissions: code_interpreter is always security-locked to False.
+    perms = dict(await Config.get("user.permissions") or {})
     features = dict(perms.get("features") or {})
     features["video_generation"] = bool(vid_conns)
-    features["image_generation"] = bool(has_img_gen)
+    features["image_generation"] = bool(any_img_gen)
     features["web_search"] = search_enabled
     features["code_interpreter"] = False
     perms["features"] = features
 
-    # Preserve admin-chosen default TTS voice across restarts; map single non-DE/EN/TR language directly.
     single_lang_default_voice = {
         "es": "davefx",
         "fr": "siwis",
@@ -352,7 +474,7 @@ async def sync() -> None:
         tts_voice = "auto"
 
     always_loaded: list[str] = []
-    if has_img_gen:
+    if any_img_gen:
         always_loaded.append("generate_image")
     if vid_conns:
         always_loaded.append("generate_video")
@@ -361,15 +483,18 @@ async def sync() -> None:
     if sandbox_enabled:
         always_loaded.extend(["fetch_webpage_text", "calculate_math", "get_current_datetime"])
 
-    updates: dict = {
-        # Auth and privacy
+    desired: dict[str, Any] = {
+        # Auth and privacy (security-locked)
         "ui.enable_signup": False,
         "ui.default_user_role": "pending",
         "ui.enable_community_sharing": False,
         "auth.admin.show": False,
-        # Local llama-server router (port 8085, WSL2-only, 0 MiB idle VRAM)
-        "openai.enable": heavy_llm_enabled,
-        # Ollama and background task tuning (avoids queuing behind NUM_PARALLEL=1)
+        # Merged OpenAI providers
+        "openai.enable": openai_enable,
+        "openai.api_base_urls": openai_urls,
+        "openai.api_keys": openai_keys,
+        "openai.api_configs": openai_configs,
+        # Ollama and background task tuning
         "ollama.enable": True,
         "ollama.base_urls": ["http://host.docker.internal:11434"],
         "system_model.default": "",
@@ -383,20 +508,20 @@ async def sync() -> None:
         "web.search.enable": search_enabled,
         "web.search.trust_env": False,
         "web.loader.ssl_verification": True,
-        # Air-gapped Jupyter code execution (admin-only via user.permissions)
+        # Air-gapped Jupyter code execution
         "code_execution.enable": sandbox_enabled,
         "code_interpreter.enable": sandbox_enabled,
-        # MCP tool servers (admin-only via access_grants=[]) and built-in tool approvals
+        # MCP tool servers and built-in tool approvals
         "tool_server.connections": tool_connections,
         "chat.tool_permissions.enable": True,
         "chat.tool_permissions.auto.enable": True,
-        # BM25 tool search: keep enabled core/MCP tools loaded instead of built-in fetch_url
+        # BM25 tool search
         "chat.tool_search.enable": True,
         "chat.tool_search.engine": "bm25",
         "chat.tool_search.defer_builtin_tools": True,
         "chat.tool_search.always_loaded": always_loaded,
         # Image generation and editing
-        "image_generation.enable": has_img_gen,
+        "image_generation.enable": any_img_gen,
         "image_generation.prompt.enable": False,
         "images.edit.enable": has_img_edit,
         "images.connections": img_conns,
@@ -409,24 +534,8 @@ async def sync() -> None:
         "user.permissions": perms,
     }
 
-    if heavy_llm_enabled:
-        updates.update({
-            "openai.api_base_urls": ["http://host.docker.internal:8085/v1"],
-            "openai.api_keys": [llama_api_key],
-            "openai.api_configs": {
-                "0": {
-                    "enable": True,
-                    "tags": [{"name": "llama-server"}],
-                    "prefix_id": "",
-                    "model_ids": [],
-                    "connection_type": "local",
-                    "auth_type": "bearer",
-                }
-            },
-        })
-
     if rag_enabled:
-        updates.update({
+        desired.update({
             "rag.content_extraction_engine": "docling",
             "rag.docling_server_url": "http://docling:5001",
             "rag.embedding_engine": "ollama",
@@ -445,7 +554,7 @@ async def sync() -> None:
             "rag.youtube_loader_language": voice_languages,
         })
     else:
-        updates.update({
+        desired.update({
             "rag.content_extraction_engine": "",
             "rag.embedding_engine": "",
             "rag.embedding_model": "",
@@ -454,14 +563,14 @@ async def sync() -> None:
         })
 
     if search_enabled:
-        updates.update({
+        desired.update({
             "web.search.engine": "searxng",
             "web.search.searxng_query_url": "http://searxng:8080/search?q=<query>&format=json",
             "web.search.result_count": 5,
         })
 
     if voice_enabled:
-        updates.update({
+        desired.update({
             "audio.stt.engine": "openai",
             "audio.stt.openai.api_base_url": "http://speaches:8000/v1",
             "audio.stt.openai.api_key": "local-key",
@@ -474,13 +583,13 @@ async def sync() -> None:
             "audio.tts.split_on": "punctuation",
         })
     else:
-        updates.update({
+        desired.update({
             "audio.stt.engine": "",
             "audio.tts.engine": "",
         })
 
     if sandbox_enabled:
-        updates.update({
+        desired.update({
             "code_execution.engine": "jupyter",
             "code_execution.jupyter.url": "http://jupyter:8888",
             "code_execution.jupyter.auth": "token",
@@ -493,6 +602,39 @@ async def sync() -> None:
             "code_interpreter.jupyter.timeout": 120,
         })
 
+    # Keys that are already merged structurally and must always be written back.
+    always_merged_keys = {
+        "openai.enable",
+        "openai.api_base_urls",
+        "openai.api_keys",
+        "openai.api_configs",
+        "images.connections",
+        "videos.connections",
+        "user.permissions",
+    }
+
+    updates: dict[str, Any] = {}
+    kept_keys: list[str] = []
+    for key, val in desired.items():
+        if reset_managed or key in SECURITY_LOCKED_KEYS or key in always_merged_keys:
+            updates[key] = val
+            state_keys[key] = _encode_state_value(key, val)
+            continue
+
+        if key not in state_keys:
+            updates[key] = val
+            state_keys[key] = _encode_state_value(key, val)
+            continue
+
+        current_val = await Config.get(key)
+        encoded_current = _encode_state_value(key, current_val)
+        if encoded_current == state_keys[key]:
+            updates[key] = val
+            state_keys[key] = _encode_state_value(key, val)
+        else:
+            kept_keys.append(key)
+            print(f"[KEEP] {key}")
+
     await Config.upsert(updates)
 
     qwen4_meta = {
@@ -500,7 +642,7 @@ async def sync() -> None:
             "vision": True,
             "file_upload": True,
             "web_search": search_enabled,
-            "image_generation": has_img_gen,
+            "image_generation": any_img_gen,
             "code_interpreter": sandbox_enabled,
             "builtin_tools": True,
             "usage": True,
@@ -525,6 +667,8 @@ async def sync() -> None:
                         "usage": True,
                     }
                 },
+                sync_state=state,
+                reset_managed=reset_managed,
             )
         )
     if heavy_llm_enabled:
@@ -536,6 +680,8 @@ async def sync() -> None:
                     default_description="Qwen4-35B-A3B UD-IQ4_XS (llama-server router, 16k, MTP + NVMe Engram)",
                     grant_public=True,
                     meta_updates=qwen4_meta,
+                    sync_state=state,
+                    reset_managed=reset_managed,
                 )
             )
         if "qwen4-35b-a3b-32k" in heavy_llm_presets:
@@ -546,22 +692,48 @@ async def sync() -> None:
                     default_description="Qwen4-35B-A3B UD-IQ4_XS (llama-server router, 32k, MTP + NVMe Engram)",
                     grant_public=True,
                     meta_updates=qwen4_meta,
+                    sync_state=state,
+                    reset_managed=reset_managed,
                 )
             )
         sqlite_results.append(_sync_vram_arbitrator_filter())
     else:
         _deactivate_vram_arbitrator_filter()
 
+    _save_sync_state(state, state_path)
+
     if all(sqlite_results):
         print(
             f"[OK] Synced {len(updates)} Open WebUI config keys "
-            f"(modules={','.join(sorted(modules))}, image_conns={len(img_conns)}, video_conns={len(vid_conns)})"
+            f"(kept={len(kept_keys)}, modules={','.join(sorted(modules))}, "
+            f"image_conns={len(img_conns)}, video_conns={len(vid_conns)})"
         )
     else:
         print(
             f"[OK] Synced {len(updates)} Open WebUI config keys "
             "(SQLite model presets and vram_arbitrator filter deferred until first admin account is created)"
         )
+
+
+def _merge_preset_dict(
+    current: dict[str, Any],
+    desired: dict[str, Any],
+    last_applied: dict[str, Any],
+    reset_managed: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    merged = dict(current)
+    new_applied = dict(last_applied)
+    for k, v in desired.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            sub_merged, sub_applied = _merge_preset_dict(
+                merged[k], v, last_applied.get(k) if isinstance(last_applied.get(k), dict) else {}, reset_managed
+            )
+            merged[k] = sub_merged
+            new_applied[k] = sub_applied
+        elif reset_managed or k not in last_applied or merged.get(k) == last_applied[k]:
+            merged[k] = v
+            new_applied[k] = v
+    return merged, new_applied
 
 
 def _sync_model_preset(
@@ -571,8 +743,10 @@ def _sync_model_preset(
     grant_public: bool = False,
     meta_updates: dict | None = None,
     db_path: str = "/app/backend/data/webui.db",
+    sync_state: dict[str, Any] | None = None,
+    reset_managed: bool = False,
 ) -> bool:
-    """Idempotently upsert a model preset in Open WebUI's SQLite DB."""
+    """Idempotently upsert a model preset in Open WebUI's SQLite DB, respecting admin edits."""
     p = Path(db_path)
     if not p.is_file():
         return False
@@ -592,9 +766,6 @@ def _sync_model_preset(
         ).fetchone()
         prev_version_id = existing[3] if existing else None
         existing_params = json.loads(existing[0]) if (existing and existing[0]) else {}
-        params = dict(existing_params)
-        params.update(param_updates)
-
         existing_meta = (
             json.loads(existing[1])
             if (existing and existing[1])
@@ -610,15 +781,19 @@ def _sync_model_preset(
                 "voice_avatar": None,
             }
         )
-        meta = dict(existing_meta)
-        if meta_updates:
-            for mk, mv in meta_updates.items():
-                if isinstance(mv, dict) and isinstance(meta.get(mk), dict):
-                    merged = dict(meta[mk])
-                    merged.update(mv)
-                    meta[mk] = merged
-                else:
-                    meta[mk] = mv
+
+        model_state = ((sync_state or {}).get("models") or {}).get(model_id) or {}
+        last_params = model_state.get("params") if isinstance(model_state.get("params"), dict) else {}
+        last_meta = model_state.get("meta") if isinstance(model_state.get("meta"), dict) else {}
+
+        params, applied_params = _merge_preset_dict(existing_params, param_updates, last_params, reset_managed)
+        meta, applied_meta = _merge_preset_dict(existing_meta, meta_updates or {}, last_meta, reset_managed)
+
+        if sync_state is not None:
+            sync_state.setdefault("models", {})[model_id] = {
+                "params": applied_params,
+                "meta": applied_meta,
+            }
 
         params_json = json.dumps(params, separators=(",", ":"))
         meta_json = json.dumps(meta, separators=(",", ":"))
@@ -652,7 +827,9 @@ def _sync_model_preset(
                 (vid, model_id, prev_version_id, snap, admin_id, ts),
             )
 
-        if grant_public:
+        # Add public grant ONLY when the preset is first created (or --reset-managed),
+        # so an admin removing public access sticks across restarts.
+        if grant_public and (existing is None or reset_managed):
             grant = cur.execute(
                 "SELECT id FROM access_grant WHERE resource_type='model' AND resource_id=? "
                 "AND principal_type='user' AND principal_id='*'",
@@ -692,9 +869,9 @@ def _sync_vram_arbitrator_filter(db_path: str = "/app/backend/data/webui.db") ->
         fid = "vram_arbitrator"
         meta = json.dumps(
             {
-                "description": "Automatic VRAM arbitrator between Ollama and llama-server",
+                "description": "Automatic VRAM arbitrator between Ollama, llama-server, and ComfyUI",
                 "manifest": {
-                    "title": "Automatic VRAM Arbitrator (Ollama <-> llama-server)",
+                    "title": "Automatic VRAM Arbitrator (Ollama <-> llama-server <-> ComfyUI)",
                     "version": filter_version,
                 },
             },
@@ -725,7 +902,7 @@ def _sync_vram_arbitrator_filter(db_path: str = "/app/backend/data/webui.db") ->
 
 
 def _deactivate_vram_arbitrator_filter(db_path: str = "/app/backend/data/webui.db") -> None:
-    """Deactivate vram_arbitrator filter when heavy-llm is disabled."""
+    """Deactivate vram_arbitrator filter when neither heavy-llm nor media is enabled."""
     p = Path(db_path)
     if not p.is_file():
         return
@@ -741,5 +918,17 @@ def _deactivate_vram_arbitrator_filter(db_path: str = "/app/backend/data/webui.d
         conn.close()
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Sync Open WebUI configuration.")
+    parser.add_argument(
+        "--reset-managed",
+        action="store_true",
+        help="Restore all stack-managed defaults, overriding user edits.",
+    )
+    args = parser.parse_args(argv)
+    asyncio.run(sync(reset_managed=args.reset_managed))
+    return 0
+
+
 if __name__ == "__main__":
-    asyncio.run(sync())
+    raise SystemExit(main())
