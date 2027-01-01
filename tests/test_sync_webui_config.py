@@ -222,13 +222,13 @@ def test_sync_vram_arbitrator_filter_loads_file_and_upserts(sync_env):
 def test_sync_fails_fast_without_required_secrets(sync_env, monkeypatch: pytest.MonkeyPatch):
     mod, _, _, _ = sync_env
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "valid-token")
+    monkeypatch.setenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "valid-token")
     with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
         asyncio.run(mod.sync())
 
     monkeypatch.setenv("OPENAI_API_KEY", "valid-llama-key")
-    monkeypatch.setenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "REPLACE_WITH_RANDOM_HEX")
-    with pytest.raises(RuntimeError, match="CODE_EXECUTION_JUPYTER_AUTH_TOKEN"):
+    monkeypatch.setenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "REPLACE_WITH_RANDOM_HEX")
+    with pytest.raises(RuntimeError, match="CODE_INTERPRETER_JUPYTER_AUTH_TOKEN"):
         asyncio.run(mod.sync())
 
 
@@ -242,7 +242,7 @@ def test_sync_reports_deferred_on_first_boot_without_admin(sync_env, monkeypatch
     conn.close()
 
     monkeypatch.setenv("OPENAI_API_KEY", "unit-test-llama-key")
-    monkeypatch.setenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "unit-test-jupyter-token")
+    monkeypatch.setenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "unit-test-jupyter-token")
     mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_api.json").parent
     orig_preset = mod._sync_model_preset
     orig_filter = mod._sync_vram_arbitrator_filter
@@ -257,7 +257,7 @@ def test_sync_reports_deferred_on_first_boot_without_admin(sync_env, monkeypatch
 def test_sync_enforces_rbac_preserves_mcp_and_loads_workflows(sync_env, monkeypatch: pytest.MonkeyPatch):
     mod, store, _, db_path = sync_env
     monkeypatch.setenv("OPENAI_API_KEY", "unit-test-llama-key")
-    monkeypatch.setenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "unit-test-jupyter-token")
+    monkeypatch.setenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "unit-test-jupyter-token")
     mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_api.json").parent
 
     extra_mcp = {"info": {"id": "custom-ui-mcp", "name": "Custom"}, "url": "http://example.local/mcp"}
@@ -285,7 +285,11 @@ def test_sync_enforces_rbac_preserves_mcp_and_loads_workflows(sync_env, monkeypa
     assert store["user.permissions"]["features"]["code_interpreter"] is False
     assert store["user.permissions"]["features"]["notes"] is True
     assert store["openai.api_keys"] == ["unit-test-llama-key"]
-    assert store["code_execution.jupyter.auth_token"] == "unit-test-jupyter-token"
+    assert store["code_execution.engine"] == "pyodide"
+    assert store["code_execution.jupyter.url"] == ""
+    assert store["code_execution.jupyter.auth_token"] == ""
+    assert store["code_interpreter.engine"] == "jupyter"
+    assert store["code_interpreter.jupyter.auth_token"] == "unit-test-jupyter-token"
     assert store["audio.stt.model"] == "Systran/faster-whisper-base"
     assert store["web.loader.ssl_verification"] is True
     assert store["web.search.trust_env"] is False
@@ -335,7 +339,7 @@ def test_sync_core_only_mode_disables_optional_modules_and_preserves_custom_mcp(
     mod, store, _, db_path = sync_env
     monkeypatch.setenv("AI_STACK_MODULES", "core")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", raising=False)
     mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_api.json").parent
 
     # Seed an active vram_arbitrator filter and custom MCP to verify Day-2 deactivation.
@@ -451,7 +455,7 @@ def test_sync_wp6_respects_user_edits_providers_grants_and_locked_keys(sync_env,
     store["openai.api_configs"] = {"0": {"enable": True, "tags": [{"name": "custom"}]}}
     monkeypatch.setenv("AI_STACK_MODULES", "core,rag,heavy-llm,sandbox")
     monkeypatch.setenv("OPENAI_API_KEY", "stack-llama-key")
-    monkeypatch.setenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "stack-jup-token")
+    monkeypatch.setenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "stack-jup-token")
 
     asyncio.run(mod.sync())
     assert store["openai.enable"] is True
@@ -468,6 +472,7 @@ def test_sync_wp6_respects_user_edits_providers_grants_and_locked_keys(sync_env,
     # User edits rag.top_k, removes public grant on qwen4-35b-a3b, and tries to weaken security-locked keys
     store["rag.top_k"] = 42
     store["ui.enable_signup"] = True
+    store["code_execution.engine"] = "jupyter"
     store["web.loader.ssl_verification"] = False
     store["chat.tool_permissions.enable"] = False
     conn = sqlite3.connect(str(db_path))
@@ -482,6 +487,7 @@ def test_sync_wp6_respects_user_edits_providers_grants_and_locked_keys(sync_env,
     assert "[KEEP] rag.top_k" in out
     assert store["rag.top_k"] == 42
     assert store["ui.enable_signup"] is False
+    assert store["code_execution.engine"] == "pyodide"
     assert store["web.loader.ssl_verification"] is True
     assert store["chat.tool_permissions.enable"] is True
     assert store["openai.enable"] is True

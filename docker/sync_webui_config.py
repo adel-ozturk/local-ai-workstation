@@ -37,6 +37,8 @@ SECURITY_LOCKED_KEYS = frozenset({
     "ui.enable_signup",
     "ui.default_user_role",
     "ui.enable_community_sharing",
+    "user.permissions.features.code_interpreter",
+    "code_execution.engine",
     "code_execution.jupyter.url",
     "code_execution.jupyter.auth",
     "code_execution.jupyter.auth_token",
@@ -194,7 +196,7 @@ async def sync(reset_managed: bool = False, state_path: Path | None = None) -> N
     sandbox_enabled = "sandbox" in modules
 
     jupyter_token = (
-        _require_env("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "sourced from JUPYTER_TOKEN")
+        _require_env("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "sourced from JUPYTER_TOKEN")
         if sandbox_enabled
         else ""
     )
@@ -602,11 +604,10 @@ async def sync(reset_managed: bool = False, state_path: Path | None = None) -> N
 
     if sandbox_enabled:
         desired.update({
-            "code_execution.engine": "jupyter",
-            "code_execution.jupyter.url": "http://jupyter:8888",
-            "code_execution.jupyter.auth": "token",
-            "code_execution.jupyter.auth_token": jupyter_token,
-            "code_execution.jupyter.timeout": 120,
+            "code_execution.engine": "pyodide",
+            "code_execution.jupyter.url": "",
+            "code_execution.jupyter.auth": "none",
+            "code_execution.jupyter.auth_token": "",
             "code_interpreter.engine": "jupyter",
             "code_interpreter.jupyter.url": "http://jupyter:8888",
             "code_interpreter.jupyter.auth": "token",

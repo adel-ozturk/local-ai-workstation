@@ -94,6 +94,15 @@ jobs:
             echo "jupyter should reject placeholder token"
             exit 1
           fi
+          # Caddy pinned digest starts cleanly with cap_drop: ALL, read_only, no-new-privileges
+          docker run -d --name ci-caddy-smoke --cap-drop ALL --read-only --tmpfs /tmp:size=32m,noexec,nosuid --tmpfs /data:size=16m --tmpfs /config:size=16m --security-opt no-new-privileges:true caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+          sleep 3
+          if ! docker inspect -f '{{.State.Running}}' ci-caddy-smoke | grep -q true; then
+            docker logs ci-caddy-smoke
+            docker rm -f ci-caddy-smoke
+            exit 1
+          fi
+          docker rm -f ci-caddy-smoke
 
   integration:
     runs-on: ubuntu-latest

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
+import urllib.error
 import urllib.request
 
 
@@ -31,8 +33,30 @@ def wait_for_health(url: str, timeout_s: int = 120) -> None:
     raise RuntimeError(f"Timed out waiting for {url}")
 
 
+def http_json(url: str, payload: dict | None = None, token: str | None = None, method: str | None = None) -> tuple[int, dict]:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers: dict[str, str] = {}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method or ("POST" if data is not None else "GET"))
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, (json.loads(raw) if raw.strip() else {})
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except Exception:
+            parsed = {"raw": raw}
+        return exc.code, parsed
+
+
 def main() -> int:
-    wait_for_health("http://127.0.0.1:3000/health", timeout_s=180)
+    base_url = os.environ.get("WEBUI_TEST_URL", "http://127.0.0.1:3000").rstrip("/")
+    wait_for_health(f"{base_url}/health", timeout_s=180)
 
     # 1. Run sync_webui_config.py twice; second run must be idempotent (no DB drift).
     r1 = run(["docker", "exec", "open-webui", "python3", "/app/sync_webui_config.py"])
@@ -51,7 +75,7 @@ def main() -> int:
     snap2 = run(["docker", "exec", "open-webui", "python3", "-c", dump_cfg_py]).stdout.strip()
     assert snap1 == snap2, "Second sync_webui_config.py run modified config!"
 
-    # 2. Add a custom OpenAI provider in real config, sync again, verify it survives.
+    # 2. Add a custom OpenAI provider, edit rag.top_k, tamper locked keys, sync again, and verify.
     add_provider_py = """
 import asyncio, sys
 sys.path.insert(0, '/app/backend')
@@ -62,6 +86,9 @@ async def go():
         'openai.api_base_urls': ['https://custom-ci.example.com/v1'],
         'openai.api_keys': ['sk-ci-test'],
         'openai.api_configs': {'0': {'enable': True}},
+        'rag.top_k': 42,
+        'code_execution.engine': 'jupyter',
+        'ui.enable_signup': True,
     })
 asyncio.run(go())
 """
@@ -76,16 +103,56 @@ async def go():
     urls = await Config.get('openai.api_base_urls')
     assert 'https://custom-ci.example.com/v1' in (urls or []), urls
     assert await Config.get('openai.enable') is True
+    assert await Config.get('rag.top_k') == 42, await Config.get('rag.top_k')
+    assert await Config.get('code_execution.engine') == 'pyodide', await Config.get('code_execution.engine')
+    assert await Config.get('code_execution.jupyter.url') == '', await Config.get('code_execution.jupyter.url')
+    assert await Config.get('code_execution.jupyter.auth_token') == '', await Config.get('code_execution.jupyter.auth_token')
+    assert await Config.get('code_interpreter.engine') == 'jupyter', await Config.get('code_interpreter.engine')
+    assert await Config.get('ui.enable_signup') is False, await Config.get('ui.enable_signup')
     conns = await Config.get('tool_server.connections') or []
     mcp_ids = [t['info']['id'] for t in conns]
     assert 'local-mcp-web' in mcp_ids and 'local-mcp-workspace' in mcp_ids, mcp_ids
     assert await Config.get('chat.tool_permissions.enable') is True
     assert await Config.get('chat.tool_permissions.auto.enable') is True
+    perms = await Config.get('user.permissions') or {}
+    assert perms.get('features', {}).get('code_interpreter') is False, perms
     print('DB_CHECKS_OK')
 asyncio.run(go())
 """
     v_out = run(["docker", "exec", "open-webui", "python3", "-c", verify_db_py]).stdout.strip()
     assert "DB_CHECKS_OK" in v_out, v_out
+
+    # 2b. Verify Step 3 via real HTTP API: normal user MUST be blocked from /api/v1/utils/code/execute.
+    admin_email = os.environ.get("WEBUI_ADMIN_EMAIL", "ci-admin@example.local")
+    admin_password = os.environ.get("WEBUI_ADMIN_PASSWORD", "ci-throwaway-password-123")
+    st, admin_auth = http_json(f"{base_url}/api/v1/auths/signin", {"email": admin_email, "password": admin_password})
+    assert st == 200 and admin_auth.get("token"), f"Admin signin failed: {st} {admin_auth}"
+    admin_tok = admin_auth["token"]
+
+    user_email = "ci-user@example.local"
+    user_pass = "ci-user-password-123"
+    st_u, created_u = http_json(
+        f"{base_url}/api/v1/auths/add",
+        {"name": "CI User", "email": user_email, "password": user_pass, "role": "user"},
+        token=admin_tok,
+    )
+    if st_u != 200:
+        # Allow idempotent re-run if user already exists
+        st_u2, user_auth = http_json(f"{base_url}/api/v1/auths/signin", {"email": user_email, "password": user_pass})
+        assert st_u2 == 200 and user_auth.get("token"), f"User create/signin failed: {st_u} {created_u} / {st_u2} {user_auth}"
+    else:
+        st_u2, user_auth = http_json(f"{base_url}/api/v1/auths/signin", {"email": user_email, "password": user_pass})
+        assert st_u2 == 200 and user_auth.get("token"), f"User signin failed: {st_u2} {user_auth}"
+    user_tok = user_auth["token"]
+
+    # Restart open-webui so in-memory config reloads synced code_execution.engine=pyodide if needed
+    exec_st, exec_body = http_json(
+        f"{base_url}/api/v1/utils/code/execute",
+        {"code": "import os; print(os.listdir('/workspace'))"},
+        token=user_tok,
+    )
+    assert exec_st >= 400, f"SECURITY FAIL: normal user executed code on backend! status={exec_st} body={exec_body}"
+    print(f"STEP3_USER_BLOCKED_OK status={exec_st}")
 
     # 3. Verify internal containers have NO outbound internet and NO host.docker.internal:11434 access.
     for cname in ("open-webui-jupyter", "open-webui-mcp-workspace"):

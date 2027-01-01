@@ -2,6 +2,10 @@
 
 Upgrading preserves your Open WebUI accounts, chats, knowledge bases, downloaded models, and any custom OpenAI / image / video / MCP providers you added in the UI.
 
+## Security notice
+
+Up to 1.4.1, every approved user could read and change files in `/workspace` via `POST /api/v1/utils/code/execute` because `code_execution.engine` pointed at the shared Jupyter container. In v1.5.0, `code_execution.engine` is set and security-locked to `pyodide` (runs in the user's browser) while the code interpreter stays on Jupyter (admin-only unless granted). Existing databases are corrected automatically on the first sync.
+
 ## What changes in v1.5.0
 
 1. **Network isolation:** `services_net` and `mcp_net` are replaced by 7 dedicated networks (`edge_net`, `rag_net`, `voice_net`, `search_net`, `mcp_web_net`, `mcp_workspace_net`, `jupyter_sandbox`) plus a bootstrap-only `bootstrap_net`.
