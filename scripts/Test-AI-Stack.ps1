@@ -39,7 +39,7 @@ $expectedContainers.Add("open-webui")
 if ($modules -contains "rag") { $expectedContainers.Add("open-webui-docling") }
 if ($modules -contains "search") { $expectedContainers.Add("open-webui-searxng") }
 if ($modules -contains "voice") { $expectedContainers.Add("open-webui-speaches"); $expectedContainers.Add("open-webui-tts-router") }
-if ($modules -contains "sandbox") { $expectedContainers.Add("open-webui-jupyter"); $expectedContainers.Add("open-webui-mcp-tools") }
+if ($modules -contains "sandbox") { $expectedContainers.Add("open-webui-jupyter"); $expectedContainers.Add("open-webui-mcp-web"); $expectedContainers.Add("open-webui-mcp-workspace") }
 if ($modules -contains "lan-https") { $expectedContainers.Add("open-webui-caddy") }
 
 foreach ($cname in $expectedContainers) {
@@ -166,9 +166,13 @@ if ($modules -contains "lan-https") {
 
 if ($modules -contains "sandbox") {
     Test-InternalContainerIsolation "open-webui-jupyter"
+    Test-InternalContainerIsolation "open-webui-mcp-workspace"
 
-    docker exec open-webui python3 -c "import socket; s=socket.create_connection(('mcp-tools', 8002), 3); s.close()" *> $null
-    if ($LASTEXITCODE -eq 0) { Pass "MCP tools bridge (:8002) OK" } else { Fail "MCP tools bridge (:8002) failed" }
+    docker exec open-webui python3 -c "import socket; s=socket.create_connection(('mcp-web', 8002), 3); s.close()" *> $null
+    if ($LASTEXITCODE -eq 0) { Pass "MCP web bridge (:8002) OK" } else { Fail "MCP web bridge (:8002) failed" }
+
+    docker exec open-webui python3 -c "import socket; s=socket.create_connection(('mcp-workspace', 8002), 3); s.close()" *> $null
+    if ($LASTEXITCODE -eq 0) { Pass "MCP workspace bridge (:8002) OK" } else { Fail "MCP workspace bridge (:8002) failed" }
 }
 
 if ($modules -contains "heavy-llm") {

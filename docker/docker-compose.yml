@@ -107,8 +107,10 @@ services:
       - CODE_EXECUTION_JUPYTER_TIMEOUT=120
       - ENABLE_CODE_INTERPRETER=${ENABLE_SANDBOX:-True}
       - CODE_INTERPRETER_ENGINE=jupyter
-      # MCP tool server (admin-only via access_grants=[] in sync_webui_config.py)
+      # MCP tool servers (admin-only via access_grants=[] in sync_webui_config.py)
       - ENABLE_TOOL_SERVERS=${ENABLE_SANDBOX:-True}
+      - ENABLE_TOOL_PERMISSIONS=True
+      - ENABLE_TOOL_PERMISSIONS_AUTO=True
       # Local image and video generation via native ComfyUI + ollama_vram_guard
       - ENABLE_IMAGE_GENERATION=${ENABLE_IMAGE_GEN:-True}
       - ENABLE_IMAGE_PROMPT_GENERATION=False
@@ -239,16 +241,16 @@ services:
       timeout: 5s
       retries: 3
 
-  mcp-tools:
-    # Streamable-HTTP MCP tool server (isolated mcp_net, DNS-pinned SSRF checks, admin-only)
+  mcp-web:
+    # Streamable-HTTP MCP web/utility server (outbound web only, NO /workspace mount)
     profiles: ["sandbox"]
     build:
       context: ./mcp-tools
       dockerfile: Dockerfile
-    image: local/mcp-tools:1.1
-    container_name: open-webui-mcp-tools
+    image: local/mcp-tools:1.2
+    container_name: open-webui-mcp-web
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: 192m
     pids_limit: 128
     cap_drop:
       - ALL
@@ -262,6 +264,37 @@ services:
     networks:
       - mcp_web_net
     environment:
+      - MCP_TOOLSET=web
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 8002), 2); s.close()"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
+  mcp-workspace:
+    # Streamable-HTTP MCP workspace server (internal: true -> NO internet or host route)
+    profiles: ["sandbox"]
+    build:
+      context: ./mcp-tools
+      dockerfile: Dockerfile
+    image: local/mcp-tools:1.2
+    container_name: open-webui-mcp-workspace
+    restart: unless-stopped
+    mem_limit: 192m
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "8002"
+    networks:
+      - mcp_workspace_net
+    environment:
+      - MCP_TOOLSET=workspace
       - MCP_WORKSPACE=/workspace
     volumes:
       - ${WORKSPACE_DIR:-../workspace}:/workspace:rw

@@ -207,6 +207,9 @@ def test_compose_network_isolation_and_hardening():
     assert services["speaches"]["networks"] == ["voice_net"]
     assert services["tts-router"]["networks"] == ["voice_net"]
     assert services["searxng"]["networks"] == ["search_net"]
+    assert services["mcp-web"]["networks"] == ["mcp_web_net"]
+    assert "volumes" not in services["mcp-web"]
+    assert services["mcp-workspace"]["networks"] == ["mcp_workspace_net"]
     assert services["jupyter"]["networks"] == ["jupyter_sandbox"]
     assert services["caddy"]["networks"] == ["edge_net"]
 

@@ -77,11 +77,48 @@ def test_safe_path_rejects_symlink_escape(mcp_mod, tmp_path: Path):
         "http://169.254.169.254/latest/meta-data/",
         "http://[::1]/",
         "http://[::ffff:127.0.0.1]/",
+        "http://[64:ff9b::7f00:1]/",
+        "http://[64:ff9b::0a00:0001]/",
+        "http://[64:ff9b:1::7f00:1]/",
+        "http://[2002:7f00:0001::1]/",
+        "http://user:pass@example.com/",
+        "https://example.com/" + ("a" * 2050),
+        "https://example.com/search?q=" + ("x" * 520),
     ],
 )
 def test_resolve_public_target_blocks_non_public_urls(mcp_mod, url: str):
     with pytest.raises(ValueError):
         mcp_mod._resolve_public_target(url)
+
+
+def test_mcp_toolset_split_and_unknown_rejection(mcp_mod):
+    import asyncio
+
+    web_server = mcp_mod.create_mcp_server("web")
+    web_tools = {t.name for t in asyncio.run(web_server.list_tools())}
+    assert web_tools == {"fetch_webpage_text", "calculate_math", "get_current_datetime"}
+
+    ws_server = mcp_mod.create_mcp_server("workspace")
+    ws_tools = {t.name for t in asyncio.run(ws_server.list_tools())}
+    assert ws_tools == {"list_workspace_files", "read_workspace_file", "write_workspace_file", "search_workspace_files"}
+
+    with pytest.raises(ValueError, match="MCP_TOOLSET"):
+        mcp_mod.create_mcp_server("unknown")
+    with pytest.raises(ValueError, match="MCP_TOOLSET"):
+        mcp_mod.create_mcp_server("")
+
+
+def test_calculate_math_blocks_round_dos_and_intermediate_bigints(mcp_mod):
+    t0 = time.monotonic()
+    res = mcp_mod.calculate_math("round(1, -10**9)")
+    elapsed = time.monotonic() - t0
+    assert "error" in res
+    assert elapsed < 0.1
+
+    assert "error" in mcp_mod.calculate_math("round(1.23, 16)")
+    assert "error" in mcp_mod.calculate_math("round(1.23, -16)")
+    assert mcp_mod.calculate_math("round(3.14159, 2)")["result"] == 3.14
+    assert "error" in mcp_mod.calculate_math("(2**600 * 2**600) // (2**600)")
 
 
 def test_resolve_public_target_prefers_ipv4_on_dual_stack(mcp_mod, monkeypatch: pytest.MonkeyPatch):
@@ -357,8 +394,10 @@ def test_workspace_crud_and_re2_linear_time_safety(mcp_mod, monkeypatch: pytest.
     assert mcp_mod.write_workspace_file(".", "data")["ok"] is False
     assert mcp_mod.write_workspace_file("dir", "data")["ok"] is False
 
-    blocked = mcp_mod.write_workspace_file("dir/hello.txt", "new", overwrite=False)
+    blocked = mcp_mod.write_workspace_file("dir/hello.txt", "new")
     assert blocked["ok"] is False
+    allowed = mcp_mod.write_workspace_file("dir/hello.txt", "alpha foo 2026-12-25 abcd\nbeta bar aaa needle\n", overwrite=True)
+    assert allowed["ok"] is True
 
     assert "beta bar" in mcp_mod.read_workspace_file("dir/hello.txt")
     entries = mcp_mod.list_workspace_files("dir")

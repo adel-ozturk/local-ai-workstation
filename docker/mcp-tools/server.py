@@ -18,12 +18,15 @@ from mcp.server.fastmcp import FastMCP
 WORKSPACE = Path(os.environ.get("MCP_WORKSPACE", "/workspace")).resolve()
 
 MAX_DOWNLOAD_BYTES = 2_000_000
+MAX_URL_LENGTH = 2_048
+MAX_QUERY_LENGTH = 512
 MAX_REDIRECTS = 5
 MAX_SEARCH_FILES = 2_000
 MAX_SEARCH_LINE_CHARS = 4_000
 MAX_LIST_ENTRIES = 200
 MAX_SEARCH_HITS = 50
 MAX_INT_BITS = 1_000
+MAX_ROUND_DIGITS = 15
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv"}
 ALLOWED_CONTENT_PREFIXES = (
     "text/",
@@ -36,13 +39,8 @@ ALLOWED_CONTENT_PREFIXES = (
 HTML_CONTENT_PREFIXES = ("text/html", "application/xhtml+xml")
 BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".lan", ".home.arpa", ".home", ".fritz.box", ".localhost")
 ALLOWED_HTTP_PORTS = frozenset({80, 443, 8080, 8443})
-
-mcp = FastMCP(
-    name="Local Workspace & Utility MCP",
-    host="0.0.0.0",
-    port=8002,
-    stateless_http=True,
-)
+_NAT64_WELL_KNOWN_NET = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL_USE_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
 
 
 def _safe_path(rel_path: str) -> Path:
@@ -58,8 +56,20 @@ def _safe_path(rel_path: str) -> Path:
 
 def _validate_public_ip(ip_str: str, hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     ip_obj = ipaddress.ip_address(ip_str.split("%", 1)[0])
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        ip_obj = ip_obj.ipv4_mapped
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            return _validate_public_ip(str(ip_obj.ipv4_mapped), hostname)
+        if ip_obj in _NAT64_LOCAL_USE_NET:
+            raise ValueError(f"Blocked non-public target IP (NAT64 local-use): {hostname} -> {ip_obj}")
+        if ip_obj in _NAT64_WELL_KNOWN_NET:
+            embedded_v4 = ipaddress.IPv4Address(int(ip_obj) & 0xFFFFFFFF)
+            _validate_public_ip(str(embedded_v4), hostname)
+        if ip_obj.sixtofour is not None:
+            _validate_public_ip(str(ip_obj.sixtofour), hostname)
+        if ip_obj.teredo is not None:
+            server_v4, client_v4 = ip_obj.teredo
+            _validate_public_ip(str(server_v4), hostname)
+            _validate_public_ip(str(client_v4), hostname)
     if (
         not ip_obj.is_global
         or ip_obj.is_private
@@ -74,10 +84,17 @@ def _validate_public_ip(ip_str: str, hostname: str) -> ipaddress.IPv4Address | i
 
 
 def _resolve_public_target(raw_url: str) -> tuple[urllib.parse.SplitResult, list[str], int]:
-    """Validate URL scheme, hostname, and all resolved IPs; return IPv4-first pinned IP list."""
-    parsed = urllib.parse.urlsplit(raw_url.strip())
+    """Validate URL scheme, length, credentials, hostname, and all resolved IPs; return IPv4-first pinned IP list."""
+    cleaned = raw_url.strip()
+    if len(cleaned) > MAX_URL_LENGTH:
+        raise ValueError(f"URL exceeds maximum length of {MAX_URL_LENGTH} characters.")
+    parsed = urllib.parse.urlsplit(cleaned)
     if parsed.scheme not in ("http", "https"):
         raise ValueError("Only http:// and https:// URLs are allowed.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("URLs containing credentials are not allowed.")
+    if len(parsed.query) > MAX_QUERY_LENGTH:
+        raise ValueError(f"URL query string exceeds maximum length of {MAX_QUERY_LENGTH} characters.")
     hostname = (parsed.hostname or "").strip().lower().rstrip(".")
     if not hostname:
         raise ValueError("Invalid URL without hostname.")
@@ -142,7 +159,6 @@ def _build_pinned_request(
     return pinned_url, headers, extensions
 
 
-@mcp.tool()
 def get_current_datetime(timezone: str | None = None) -> dict:
     """Return the current date, time, weekday, and ISO calendar week."""
     tz_name = (timezone or os.environ.get("TZ", "UTC")).strip() or "UTC"
@@ -163,7 +179,6 @@ def get_current_datetime(timezone: str | None = None) -> dict:
     }
 
 
-@mcp.tool()
 def list_workspace_files(subdir: str = ".") -> list[dict]:
     """List files and folders inside the shared /workspace directory."""
     try:
@@ -195,7 +210,6 @@ def list_workspace_files(subdir: str = ".") -> list[dict]:
     return entries
 
 
-@mcp.tool()
 def read_workspace_file(path: str, max_chars: int = 20000) -> str:
     """Read a text, code, CSV, JSON, or Markdown file from /workspace."""
     try:
@@ -215,8 +229,7 @@ def read_workspace_file(path: str, max_chars: int = 20000) -> str:
     return text
 
 
-@mcp.tool()
-def write_workspace_file(path: str, content: str, overwrite: bool = True) -> dict:
+def write_workspace_file(path: str, content: str, overwrite: bool = False) -> dict:
     """Create or overwrite a file safely inside /workspace."""
     try:
         target = _safe_path(path)
@@ -242,7 +255,6 @@ def write_workspace_file(path: str, content: str, overwrite: bool = True) -> dic
     }
 
 
-@mcp.tool()
 def search_workspace_files(pattern: str, subdir: str = ".", use_regex: bool = False) -> list[dict]:
     """Search text files in /workspace for a substring or linear-time RE2 regex."""
     if not pattern or len(pattern) > 120:
@@ -370,7 +382,6 @@ def _fetch_pinned_hop(
     raise RuntimeError("No validated IP addresses available to connect.")
 
 
-@mcp.tool()
 def fetch_webpage_text(url: str, max_chars: int = 12000) -> dict:
     """Fetch a public HTTP/HTTPS page with IPv4-first DNS-pinned SSRF checks and extract readable text."""
     max_chars = max(500, min(max_chars, 50000))
@@ -410,9 +421,19 @@ _SAFE_OPS = {
     ast.UAdd: operator.pos,
     ast.USub: operator.neg,
 }
+def _safe_round(number: int | float, ndigits: int | None = None) -> int | float:
+    if ndigits is not None:
+        if isinstance(ndigits, bool) or not isinstance(ndigits, int):
+            raise ValueError("round() digits must be an integer.")
+        if ndigits < -MAX_ROUND_DIGITS or ndigits > MAX_ROUND_DIGITS:
+            raise ValueError(f"round() digits must be between -{MAX_ROUND_DIGITS} and {MAX_ROUND_DIGITS}.")
+        return round(number, ndigits)
+    return round(number)
+
+
 _SAFE_FUNCS = {
     "abs": abs,
-    "round": round,
+    "round": _safe_round,
     "min": min,
     "max": max,
     "sqrt": math.sqrt,
@@ -428,9 +449,19 @@ _SAFE_FUNCS = {
 _SAFE_CONSTS = {"pi": math.pi, "e": math.e}
 
 
+def _check_number(val: int | float) -> int | float:
+    if isinstance(val, (bool, complex)) or not isinstance(val, (int, float)):
+        raise ValueError("Expression must evaluate to a real number.")
+    if isinstance(val, int) and val.bit_length() > MAX_INT_BITS:
+        raise ValueError(f"Integer value exceeds {MAX_INT_BITS}-bit limit.")
+    if isinstance(val, float) and not math.isfinite(val):
+        raise ValueError("Result is not finite.")
+    return val
+
+
 def _eval_node(node: ast.AST) -> int | float:
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
-        return node.value
+        return _check_number(node.value)
     if isinstance(node, ast.Name) and node.id in _SAFE_CONSTS:
         return _SAFE_CONSTS[node.id]
     if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPS:
@@ -441,37 +472,58 @@ def _eval_node(node: ast.AST) -> int | float:
                 raise ValueError("Exponent too large.")
             if left < 0 and not float(right).is_integer():
                 raise ValueError("Negative base with fractional exponent is not supported.")
-            if abs(left) > 1 and right > 1 and right * math.log10(abs(left)) > 300:
-                raise ValueError("Exponent result exceeds 10^300 limit.")
-        return _SAFE_OPS[type(node.op)](left, right)
+            if abs(left) > 1 and right > 1:
+                if isinstance(left, int) and isinstance(right, int) and right * math.log2(abs(left)) > MAX_INT_BITS:
+                    raise ValueError(f"Integer exponent result exceeds {MAX_INT_BITS}-bit limit.")
+                if right * math.log10(abs(left)) > 300:
+                    raise ValueError("Exponent result exceeds 10^300 limit.")
+        return _check_number(_SAFE_OPS[type(node.op)](left, right))
     if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_OPS:
-        return _SAFE_OPS[type(node.op)](_eval_node(node.operand))
+        return _check_number(_SAFE_OPS[type(node.op)](_eval_node(node.operand)))
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _SAFE_FUNCS:
         if node.keywords:
             raise ValueError("Keyword arguments are not supported.")
-        return _SAFE_FUNCS[node.func.id](*[_eval_node(a) for a in node.args])
+        return _check_number(_SAFE_FUNCS[node.func.id](*[_eval_node(a) for a in node.args]))
     raise ValueError("Disallowed expression.")
 
 
-@mcp.tool()
 def calculate_math(expression: str) -> dict:
     """Evaluate a safe math expression (for example 'sqrt(144) + 2**8 * pi')."""
     if len(expression) > 500:
         return {"error": "Expression too long (max 500 characters)."}
     try:
         tree = ast.parse(expression.strip(), mode="eval")
-        result = _eval_node(tree.body)
-        if isinstance(result, (bool, complex)) or not isinstance(result, (int, float)):
-            return {"error": "Expression must evaluate to a real number."}
-        if isinstance(result, int) and result.bit_length() > MAX_INT_BITS:
-            return {"error": f"Integer result exceeds {MAX_INT_BITS}-bit limit."}
-        if isinstance(result, float) and not math.isfinite(result):
-            return {"error": "Result is not finite."}
+        result = _check_number(_eval_node(tree.body))
     except (SyntaxError, ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
         return {"error": str(exc)}
     return {"expression": expression, "result": result}
 
 
+TOOLSET_TOOLS = {
+    "web": (fetch_webpage_text, calculate_math, get_current_datetime),
+    "workspace": (list_workspace_files, read_workspace_file, write_workspace_file, search_workspace_files),
+}
+
+
+def create_mcp_server(toolset: str | None = None) -> FastMCP:
+    """Build a FastMCP instance exposing only the requested toolset ('web' or 'workspace')."""
+    raw = (toolset if toolset is not None else os.environ.get("MCP_TOOLSET", "")).strip().lower()
+    if raw not in TOOLSET_TOOLS:
+        raise ValueError(f"Unknown or missing MCP_TOOLSET={raw!r}; expected one of: {', '.join(sorted(TOOLSET_TOOLS))}")
+    server = FastMCP(
+        name=f"Local MCP ({raw})",
+        host="0.0.0.0",
+        port=int(os.environ.get("MCP_PORT", "8002")),
+        stateless_http=True,
+    )
+    for fn in TOOLSET_TOOLS[raw]:
+        server.add_tool(fn)
+    return server
+
+
 if __name__ == "__main__":
-    WORKSPACE.mkdir(parents=True, exist_ok=True)
-    mcp.run(transport="streamable-http")
+    selected_toolset = os.environ.get("MCP_TOOLSET", "").strip().lower()
+    mcp_server = create_mcp_server(selected_toolset)
+    if selected_toolset == "workspace":
+        WORKSPACE.mkdir(parents=True, exist_ok=True)
+    mcp_server.run(transport="streamable-http")

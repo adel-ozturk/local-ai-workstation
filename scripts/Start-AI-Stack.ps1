@@ -221,7 +221,7 @@ $profileContainerMap = @{
     "rag"       = @("open-webui-docling")
     "search"    = @("open-webui-searxng")
     "voice"     = @("open-webui-speaches", "open-webui-tts-router")
-    "sandbox"   = @("open-webui-jupyter", "open-webui-mcp-tools")
+    "sandbox"   = @("open-webui-jupyter", "open-webui-mcp-web", "open-webui-mcp-workspace", "open-webui-mcp-tools")
     "lan-https" = @("open-webui-caddy")
 }
 $deactivatedRemoved = $false

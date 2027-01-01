@@ -274,15 +274,17 @@ async def sync() -> None:
         )
         default_vid_model = "comfyui-video-14b:Wan2.2-T2V-A14B-Q4_K_M"
 
-    # 3. Streamable-HTTP MCP tool server (admin-only: access_grants=[] protects /workspace).
+    # 3. Split Streamable-HTTP MCP tool servers (admin-only: access_grants=[]).
+    # Migrate legacy local-mcp-tools while preserving user-added MCP connections.
+    managed_mcp_ids = {"local-mcp-tools", "local-mcp-web", "local-mcp-workspace"}
     existing_tools = await Config.get("tool_server.connections", []) or []
     other_tools = [
         t for t in existing_tools
-        if (t.get("info") or {}).get("id") != "local-mcp-tools"
+        if (t.get("info") or {}).get("id") not in managed_mcp_ids
     ]
     if sandbox_enabled:
-        local_mcp = {
-            "url": "http://mcp-tools:8002/mcp",
+        local_mcp_web = {
+            "url": "http://mcp-web:8002/mcp",
             "path": "",
             "type": "mcp",
             "auth_type": "none",
@@ -295,12 +297,31 @@ async def sync() -> None:
                 "function_name_filter_list": "",
             },
             "info": {
-                "id": "local-mcp-tools",
-                "name": "Local MCP Tools (Workspace, Web, Time, Math)",
-                "description": "Local MCP server for /workspace (admin-only), datetime, web fetch, and math",
+                "id": "local-mcp-web",
+                "name": "Local MCP Web & Utility Tools (Web, Time, Math)",
+                "description": "Local MCP server for public web fetch, datetime, and math (no /workspace access)",
             },
         }
-        tool_connections = [local_mcp] + other_tools
+        local_mcp_workspace = {
+            "url": "http://mcp-workspace:8002/mcp",
+            "path": "",
+            "type": "mcp",
+            "auth_type": "none",
+            "forward_cookies": False,
+            "headers": {},
+            "key": "",
+            "config": {
+                "enable": True,
+                "access_grants": [],
+                "function_name_filter_list": "",
+            },
+            "info": {
+                "id": "local-mcp-workspace",
+                "name": "Local MCP Workspace Tools (Offline /workspace)",
+                "description": "Air-gapped local MCP server for /workspace file tools (admin-only, no internet)",
+            },
+        }
+        tool_connections = [local_mcp_web, local_mcp_workspace] + other_tools
     else:
         tool_connections = other_tools
 
@@ -365,8 +386,10 @@ async def sync() -> None:
         # Air-gapped Jupyter code execution (admin-only via user.permissions)
         "code_execution.enable": sandbox_enabled,
         "code_interpreter.enable": sandbox_enabled,
-        # MCP tool server (admin-only via access_grants=[])
+        # MCP tool servers (admin-only via access_grants=[]) and built-in tool approvals
         "tool_server.connections": tool_connections,
+        "chat.tool_permissions.enable": True,
+        "chat.tool_permissions.auto.enable": True,
         # BM25 tool search: keep enabled core/MCP tools loaded instead of built-in fetch_url
         "chat.tool_search.enable": True,
         "chat.tool_search.engine": "bm25",

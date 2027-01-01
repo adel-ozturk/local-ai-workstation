@@ -297,8 +297,11 @@ def test_sync_enforces_rbac_preserves_mcp_and_loads_workflows(sync_env, monkeypa
     assert {"gemma4-voice:e4b", "qwen4-35b-a3b", "qwen4-35b-a3b-32k"}.issubset(synced_models)
 
     tool_conns = store["tool_server.connections"]
-    assert [t["info"]["id"] for t in tool_conns] == ["local-mcp-tools", "custom-ui-mcp"]
+    assert [t["info"]["id"] for t in tool_conns] == ["local-mcp-web", "local-mcp-workspace", "custom-ui-mcp"]
     assert tool_conns[0]["config"]["access_grants"] == []
+    assert tool_conns[1]["config"]["access_grants"] == []
+    assert store["chat.tool_permissions.enable"] is True
+    assert store["chat.tool_permissions.auto.enable"] is True
 
     img_conns = store["images.connections"]
     assert [c["id"] for c in img_conns] == ["comfyui-zimage", "comfyui-chroma", "comfyui-qwen-edit"]
