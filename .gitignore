@@ -42,6 +42,7 @@ llama-server/*.dll
 llama-server/logs/
 models/
 .venv/
+*.egg-info/
 __pycache__/
 *.pyc
 speaches-cache/

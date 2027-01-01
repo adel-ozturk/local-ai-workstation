@@ -178,13 +178,17 @@ function Get-ComposeFileArgs {
         [Parameter(Mandatory = $true)]
         [string[]]$Modules,
 
-        [bool]$LowRamMode = $false
+        [bool]$LowRamMode = $false,
+
+        [bool]$ForceLocalhost = $false,
+
+        [bool]$BootstrapOnline = $false
     )
     $argsList = New-Object System.Collections.Generic.List[string]
     $argsList.Add("-f")
     $argsList.Add("docker-compose.yml")
 
-    if ($Modules -notcontains "lan-https") {
+    if ($ForceLocalhost -or ($Modules -notcontains "lan-https")) {
         $localFile = Join-Path $DockerDir "docker-compose.localhost.yml"
         if (Test-Path -LiteralPath $localFile) {
             $argsList.Add("-f")
@@ -198,7 +202,99 @@ function Get-ComposeFileArgs {
             $argsList.Add("docker-compose.lowram.yml")
         }
     }
+    if ($BootstrapOnline) {
+        $bootFile = Join-Path $DockerDir "docker-compose.bootstrap.yml"
+        if (Test-Path -LiteralPath $bootFile) {
+            $argsList.Add("-f")
+            $argsList.Add("docker-compose.bootstrap.yml")
+        }
+    }
     return $argsList.ToArray()
+}
+
+function Test-AdminExists {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DockerDir,
+
+        [string]$DbPath = "",
+
+        [scriptblock]$QueryScriptBlock = $null
+    )
+    $resolvedDb = if (-not [string]::IsNullOrWhiteSpace($DbPath)) { $DbPath } else { Join-Path $DockerDir "data\webui.db" }
+    if (-not (Test-Path -LiteralPath $resolvedDb)) {
+        return $false
+    }
+    if ($null -ne $QueryScriptBlock) {
+        try {
+            return ([int](& $QueryScriptBlock $resolvedDb) -ge 1)
+        } catch {
+            return $false
+        }
+    }
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        return $false
+    }
+    $dataDir = Split-Path -Parent $resolvedDb
+    $dbLeaf = Split-Path -Leaf $resolvedDb
+    $image = "ghcr.io/open-webui/open-webui@sha256:e395a16445712837b23b3ac3a23b9c02040a06b0db9fb6a5b95e68893ee5ee6c"
+    $pyCode = "import sqlite3; c=sqlite3.connect('file:/db/$dbLeaf?mode=ro', uri=True); print(c.execute(""SELECT COUNT(*) FROM user WHERE role='admin'"").fetchone()[0])"
+    try {
+        $out = & docker run --rm --network none -v "${dataDir}:/db:ro" $image python3 -c $pyCode 2>$null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $count = 0
+        if ([int]::TryParse((($out -join "").Trim()), [ref]$count)) {
+            return ($count -ge 1)
+        }
+    } catch {}
+    return $false
+}
+
+function Resolve-EffectiveComposePlan {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DockerDir,
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$Modules,
+
+        [string]$WebUiPort = "3000",
+
+        [bool]$AdminExists = $false,
+
+        [bool]$LowRamMode = $false,
+
+        [bool]$BootstrapOnline = $false
+    )
+    $lanRequested = ($Modules -contains "lan-https")
+    $activeProfiles = @(Get-ComposeProfilesFromModules -Modules $Modules)
+    $effectiveLanHttps = $lanRequested
+    $forceLocalhost = (-not $lanRequested)
+    $corsOverride = $null
+    $notice = ""
+
+    if ($lanRequested -and (-not $AdminExists)) {
+        $effectiveLanHttps = $false
+        $forceLocalhost = $true
+        $activeProfiles = @($activeProfiles | Where-Object { $_ -ne "lan-https" })
+        $corsOverride = "http://localhost:${WebUiPort};http://127.0.0.1:${WebUiPort}"
+        $notice = "LAN access stays off until you create the admin account at http://localhost:$WebUiPort"
+    }
+
+    $composeFileArgs = @(Get-ComposeFileArgs `
+        -DockerDir $DockerDir `
+        -Modules $Modules `
+        -LowRamMode $LowRamMode `
+        -ForceLocalhost $forceLocalhost `
+        -BootstrapOnline $BootstrapOnline)
+
+    return @{
+        EffectiveLanHttps = $effectiveLanHttps
+        ActiveProfiles    = $activeProfiles
+        ComposeFileArgs   = $composeFileArgs
+        CorsOverride      = $corsOverride
+        Notice            = $notice
+    }
 }
 
 function Write-Utf8NoBomLf {
@@ -741,4 +837,4 @@ function Stop-ComfyUiProcess {
     return @($pids)
 }
 
-Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess
+Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Test-AdminExists, Resolve-EffectiveComposePlan, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess

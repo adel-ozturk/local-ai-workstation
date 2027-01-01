@@ -508,6 +508,35 @@ try {
     Remove-Item -LiteralPath $wp1Dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# 13. WP2: No unclaimed admin on the LAN (no DB, DB without admin, DB with admin)
+$wp2Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("ai_wp2_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path (Join-Path $wp2Dir "docker\data") -Force | Out-Null
+Set-Content -LiteralPath (Join-Path $wp2Dir "docker\docker-compose.yml") -Value "services: {}`n" -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $wp2Dir "docker\docker-compose.localhost.yml") -Value "services: {}`n" -Encoding UTF8
+try {
+    $wp2Docker = Join-Path $wp2Dir "docker"
+    # Case 1: no DB
+    $hasAdminNoDb = Test-AdminExists -DockerDir $wp2Docker -QueryScriptBlock { param($p) 1 }
+    Assert-True (-not $hasAdminNoDb) "WP2: Test-AdminExists returns false when webui.db is missing"
+    $planNoDb = Resolve-EffectiveComposePlan -DockerDir $wp2Docker -Modules @("core", "search", "lan-https") -WebUiPort "3000" -AdminExists $hasAdminNoDb
+    Assert-True ((-not $planNoDb.EffectiveLanHttps) -and ($planNoDb.ActiveProfiles -notcontains "lan-https") -and ($planNoDb.ComposeFileArgs -contains "docker-compose.localhost.yml") -and ($planNoDb.CorsOverride -eq "http://localhost:3000;http://127.0.0.1:3000") -and ($planNoDb.Notice -eq "LAN access stays off until you create the admin account at http://localhost:3000")) "WP2: no DB holds off lan-https, uses localhost overlay, and sets localhost CORS"
+
+    # Case 2: DB exists, 0 admins
+    Set-Content -LiteralPath (Join-Path $wp2Docker "data\webui.db") -Value "stub" -Encoding UTF8
+    $hasAdminZero = Test-AdminExists -DockerDir $wp2Docker -QueryScriptBlock { param($p) 0 }
+    Assert-True (-not $hasAdminZero) "WP2: Test-AdminExists returns false when DB has 0 admins"
+    $planNoAdmin = Resolve-EffectiveComposePlan -DockerDir $wp2Docker -Modules @("core", "search", "lan-https") -WebUiPort "3001" -AdminExists $hasAdminZero
+    Assert-True ((-not $planNoAdmin.EffectiveLanHttps) -and ($planNoAdmin.ActiveProfiles -notcontains "lan-https") -and ($planNoAdmin.ComposeFileArgs -contains "docker-compose.localhost.yml") -and ($planNoAdmin.CorsOverride -eq "http://localhost:3001;http://127.0.0.1:3001")) "WP2: DB without admin holds off lan-https and applies localhost overlay"
+
+    # Case 3: DB exists, 1 admin
+    $hasAdminOne = Test-AdminExists -DockerDir $wp2Docker -QueryScriptBlock { param($p) 1 }
+    Assert-True $hasAdminOne "WP2: Test-AdminExists returns true when DB has >=1 admin"
+    $planWithAdmin = Resolve-EffectiveComposePlan -DockerDir $wp2Docker -Modules @("core", "search", "lan-https") -WebUiPort "3000" -AdminExists $hasAdminOne
+    Assert-True ($planWithAdmin.EffectiveLanHttps -and ($planWithAdmin.ActiveProfiles -contains "lan-https") -and ($planWithAdmin.ComposeFileArgs -notcontains "docker-compose.localhost.yml") -and ($null -eq $planWithAdmin.CorsOverride)) "WP2: DB with admin enables lan-https and omits localhost overlay"
+} finally {
+    Remove-Item -LiteralPath $wp2Dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failures.Count -gt 0) {
     Write-Host "`nPowerShell tests FAILED ($($failures.Count) failure(s))." -ForegroundColor Red
     exit 1

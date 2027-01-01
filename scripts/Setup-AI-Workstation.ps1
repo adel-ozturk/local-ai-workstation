@@ -275,20 +275,26 @@ if ($Phase -eq "apply") {
         throw "Start-AI-Stack.ps1 -BootstrapOnline failed (exit $LASTEXITCODE)."
     }
 
-    $scheme = if ($lanEnabled) { "https" } else { "http" }
     Write-Host "`n=== Action Required Before Final Verification ===" -ForegroundColor Cyan
     if ($lanEnabled) {
-        $caFile = Join-Path $paths.DockerDir "caddy-root-ca.crt"
-        Write-Host "1. Trust Caddy Root CA (opens a Windows Security Warning Yes/No popup — click Yes):" -ForegroundColor Yellow
-        Write-Host "   Import-Certificate -FilePath `"$caFile`" -CertStoreLocation Cert:\CurrentUser\Root"
+        Write-Host "LAN access stays off until you create the admin account at http://localhost:${finalPort}" -ForegroundColor Yellow
     }
-    Write-Host "2. Open ${scheme}://localhost:${finalPort} in your browser and create the first Admin account." -ForegroundColor Yellow
-    Write-Host "3. Then run final sync, offline lock, and strict verification:" -ForegroundColor Yellow
+    Write-Host "1. Open http://localhost:${finalPort} in your browser and create the first Admin account." -ForegroundColor Yellow
+    Write-Host "2. Then run final sync, offline lock, and strict verification:" -ForegroundColor Yellow
     Write-Host "   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase verify -RootDir `"$RootDir`""
     exit 0
 }
 
 if ($Phase -eq "verify") {
+    $cfgVerify = if (Test-Path -LiteralPath $existingCfgPath) { Get-Content -LiteralPath $existingCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+    $verifyPort = if ($cfgVerify -and $cfgVerify.webui_port) { [int]$cfgVerify.webui_port } else { 3000 }
+    $verifyLan = if ($cfgVerify -and $cfgVerify.PSObject.Properties["lan_enabled"]) { [bool]$cfgVerify.lan_enabled } else { $false }
+
+    if (-not (Test-AdminExists -DockerDir $paths.DockerDir)) {
+        Write-Host "[BLOCKED] No Open WebUI admin account exists yet. Create the admin account at http://localhost:${verifyPort} first, then re-run '-Phase verify'." -ForegroundColor Red
+        exit 1
+    }
+
     Write-Host "[1/3] Syncing Open WebUI SQLite config..." -ForegroundColor Cyan
     $syncOut = docker exec open-webui python3 /app/sync_webui_config.py 2>&1
     if ($LASTEXITCODE -ne 0) {
@@ -297,9 +303,23 @@ if ($Phase -eq "verify") {
     Write-Host "      $($syncOut -join ' ')" -ForegroundColor Green
 
     Write-Host "[2/3] Locking offline mode (HF_HUB_OFFLINE=1)..." -ForegroundColor Cyan
-    & $startScript -RootDir $RootDir -NoBrowser
+    & $startScript -RootDir $RootDir -NoBrowser -AcceptUnprotectedBackends:$AcceptUnprotectedBackends
     if ($LASTEXITCODE -ne 0) {
         throw "Offline restart failed (exit $LASTEXITCODE)."
+    }
+
+    if ($verifyLan) {
+        $caFile = Join-Path $paths.DockerDir "caddy-root-ca.crt"
+        $caTrusted = @(Get-ChildItem -Path Cert:\LocalMachine\Root, Cert:\CurrentUser\Root -ErrorAction SilentlyContinue | Where-Object { $_.Subject -like '*Caddy Local Authority*' })
+        if ($caTrusted.Count -eq 0) {
+            Set-InstallState -RootDir $RootDir -Stage "awaiting_ca_trust" -Data @{ ca_file = $caFile }
+            Write-Host "`n[ACTION REQUIRED] Caddy is now running and exported its local Root CA to: $caFile" -ForegroundColor Yellow
+            Write-Host "Trust the CA manually (opens a Windows Security Warning Yes/No popup):" -ForegroundColor Yellow
+            Write-Host "  Import-Certificate -FilePath `"$caFile`" -CertStoreLocation Cert:\CurrentUser\Root"
+            Write-Host "Then re-run this exact verify command to complete verification:" -ForegroundColor Yellow
+            Write-Host "  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase verify -RootDir `"$RootDir`""
+            exit 0
+        }
     }
 
     Write-Host "[3/3] Running strict post-install verification..." -ForegroundColor Cyan

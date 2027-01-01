@@ -39,7 +39,6 @@ try {
 }
 
 $modules = @(Get-AiStackModules -EnvMap $envMap)
-$activeProfiles = @(Get-ComposeProfilesFromModules -Modules $modules)
 $lanHttpsEnabled = ($modules -contains "lan-https")
 $heavyLlmEnabled = ($modules -contains "heavy-llm")
 $mediaEnabled = ($modules -contains "media")
@@ -48,8 +47,21 @@ $webUiPort = if ($envMap.ContainsKey("WEBUI_PORT") -and -not [string]::IsNullOrW
 if ([string]::IsNullOrWhiteSpace($LanIp)) {
     $LanIp = if ($envMap.ContainsKey("LAN_IP") -and -not [string]::IsNullOrWhiteSpace($envMap["LAN_IP"])) { $envMap["LAN_IP"] } else { '192.168.1.100' }
 }
-$composeFileArgs = @(Get-ComposeFileArgs -DockerDir $dockerDir -Modules $modules -LowRamMode $lowRamMode)
+$adminExists = Test-AdminExists -DockerDir $dockerDir
+$composePlan = Resolve-EffectiveComposePlan `
+    -DockerDir $dockerDir `
+    -Modules $modules `
+    -WebUiPort $webUiPort `
+    -AdminExists $adminExists `
+    -LowRamMode $lowRamMode `
+    -BootstrapOnline ([bool]$BootstrapOnline)
+$activeProfiles = @($composePlan.ActiveProfiles)
+$composeFileArgs = @($composePlan.ComposeFileArgs)
+$effectiveLanHttps = [bool]$composePlan.EffectiveLanHttps
 Write-Host "Active modules: $($modules -join ', ')" -ForegroundColor DarkCyan
+if (-not [string]::IsNullOrWhiteSpace($composePlan.Notice)) {
+    Write-Host "[SECURITY] $($composePlan.Notice)" -ForegroundColor Yellow
+}
 
 function Test-HttpOk($url, $timeout = 2) {
     try {
@@ -183,6 +195,9 @@ if ($Rebuild) { $composeArgs += "--build" }
 
 $composeEnv = @{}
 foreach ($k in $secrets.Keys) { $composeEnv[$k] = $secrets[$k] }
+if (-not [string]::IsNullOrWhiteSpace($composePlan.CorsOverride)) {
+    $composeEnv["CORS_ALLOW_ORIGIN"] = $composePlan.CorsOverride
+}
 if ($BootstrapOnline) {
     $composeEnv["HF_HUB_OFFLINE"] = "0"
     $composeEnv["TRANSFORMERS_OFFLINE"] = "0"
@@ -267,23 +282,29 @@ if ($webuiReady) {
             if ($LASTEXITCODE -eq 0) { Write-Host "      [OK]   Cached BAAI/bge-reranker-v2-m3" -ForegroundColor Green }
             else { $bootstrapFailed = $true; Write-Host "      [ERROR] Failed to cache BAAI/bge-reranker-v2-m3 (exit $LASTEXITCODE): $($rrOut -join ' ')" -ForegroundColor Red }
         }
-        if ($lanHttpsEnabled) {
-            $caddyRoot = Join-Path $dockerDir "caddy\data\caddy\pki\authorities\local\root.crt"
-            $caExported = $false
-            for ($i = 0; $i -lt 15; $i++) {
-                if (Test-Path -LiteralPath $caddyRoot) {
-                    Copy-Item -LiteralPath $caddyRoot -Destination (Join-Path $dockerDir "caddy-root-ca.crt") -Force
-                    $caExported = $true
-                    break
-                }
-                Start-Sleep -Seconds 2
+    }
+    if ($effectiveLanHttps) {
+        $caddyDataDir = Join-Path $dockerDir "caddy\data"
+        $caddyRoot = Join-Path $caddyDataDir "caddy\pki\authorities\local\root.crt"
+        $caDest = Join-Path $dockerDir "caddy-root-ca.crt"
+        $caExported = $false
+        for ($i = 0; $i -lt 15; $i++) {
+            if (Test-Path -LiteralPath $caddyRoot) {
+                Copy-Item -LiteralPath $caddyRoot -Destination $caDest -Force
+                $caExported = $true
+                break
             }
-            if ($caExported) {
-                Write-Host "      [OK]   Exported caddy-root-ca.crt (trust on Windows via: Import-Certificate -FilePath `"$dockerDir\caddy-root-ca.crt`" -CertStoreLocation Cert:\CurrentUser\Root)" -ForegroundColor Green
-            } else {
-                $bootstrapFailed = $true
-                Write-Host "      [ERROR] Caddy local PKI root.crt did not appear within 30s; check 'docker logs open-webui-caddy'." -ForegroundColor Red
+            Start-Sleep -Seconds 2
+        }
+        if ($caExported) {
+            if (Test-Path -LiteralPath $caddyDataDir) {
+                try {
+                    & icacls $caddyDataDir /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "SYSTEM:(OI)(CI)F" *> $null
+                } catch {}
             }
+            Write-Host "      [OK]   Exported caddy-root-ca.crt (trust on Windows via: Import-Certificate -FilePath `"$caDest`" -CertStoreLocation Cert:\CurrentUser\Root)" -ForegroundColor Green
+        } else {
+            Write-Host "      [WARN] Caddy local PKI root.crt did not appear within 30s; check 'docker logs open-webui-caddy'." -ForegroundColor Yellow
         }
     }
     $syncOutput = docker exec open-webui python3 /app/sync_webui_config.py 2>&1
@@ -392,11 +413,13 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     $vram = nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv,noheader
     Write-Host "GPU VRAM (used / free / total): $vram" -ForegroundColor Cyan
 }
-$localScheme = if ($lanHttpsEnabled) { "https" } else { "http" }
+$localScheme = if ($effectiveLanHttps) { "https" } else { "http" }
 $localUrl = "${localScheme}://localhost:${webUiPort}"
 Write-Host "Web UI (local): $localUrl" -ForegroundColor Green
-if ($lanHttpsEnabled) {
+if ($effectiveLanHttps) {
     Write-Host "Web UI (LAN):   https://${LanIp}:${webUiPort}" -ForegroundColor Green
+} elseif ($lanHttpsEnabled) {
+    Write-Host "Web UI (LAN):   [HELD OFF until admin account is created at $localUrl]" -ForegroundColor Yellow
 }
 Write-Host ""
 
