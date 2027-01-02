@@ -14,7 +14,7 @@ dev = [
     "ruff>=0.11",
     "httpx==0.28.1",
     "fastapi==0.115.12",
-    "beautifulsoup4==4.13.3",
+    "beautifulsoup4==4.15.0",
     "mcp==1.30.0",
     "google-re2==1.1.20261208",
     "tzdata==2025.2",
