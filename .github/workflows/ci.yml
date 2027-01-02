@@ -36,6 +36,8 @@ jobs:
         run: python scripts/maintain/run_pip_audit.py
 
       - name: Verify model catalog hashes (schema v3)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python scripts/maintain/update_catalog_hashes.py --check
 
       - name: Validate Docker Compose config (fail-fast secrets and valid render)
