@@ -126,9 +126,10 @@ jobs:
           cp docker/searxng/settings.yml.example docker/searxng/settings.yml
           sed -i 's/REPLACE_WITH_64_HEX_CHARS/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/' docker/searxng/settings.yml
           mkdir -p docker/data workspace
+          chmod 0777 docker/data workspace
           python tests/ci/fake_ollama.py &
           FAKE_PID=$!
-          trap "kill $FAKE_PID 2>/dev/null || true; docker compose -f docker/docker-compose.yml -f tests/ci/docker-compose.ci.yml --profile search --profile sandbox down -v" EXIT
+          trap "rc=\$?; if [ \$rc -ne 0 ]; then docker ps -a || true; docker logs open-webui --tail 80 || true; fi; kill \$FAKE_PID 2>/dev/null || true; docker compose -f docker/docker-compose.yml -f tests/ci/docker-compose.ci.yml --profile search --profile sandbox down -v" EXIT
           docker compose -f docker/docker-compose.yml -f tests/ci/docker-compose.ci.yml --profile search --profile sandbox up -d --build
           python tests/ci/run_integration_test.py
 

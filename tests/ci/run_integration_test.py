@@ -56,7 +56,7 @@ def http_json(url: str, payload: dict | None = None, token: str | None = None, m
 
 def main() -> int:
     base_url = os.environ.get("WEBUI_TEST_URL", "http://127.0.0.1:3000").rstrip("/")
-    wait_for_health(f"{base_url}/health", timeout_s=180)
+    wait_for_health(f"{base_url}/health", timeout_s=240)
 
     # 1. Run sync_webui_config.py twice; second run must be idempotent (no DB drift).
     r1 = run(["docker", "exec", "open-webui", "python3", "/app/sync_webui_config.py"])

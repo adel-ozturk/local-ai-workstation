@@ -1,6 +1,6 @@
 # Release Report — v1.5.0 (`release/1.5.0`, Plan v2)
 
-- **Repository:** `adel-ozturk/local-ai-workstation` (`D:\AI-github-export`)
+- **Repository:** `adel-ozturk/local-ai-workstation`
 - **Base commit:** `265e603` (v1.4.1)
 - **Branch:** `release/1.5.0`
 - **Date:** 2027-01-02
@@ -49,7 +49,7 @@
 
 ## 2. Clean-Clone Gate Verification Results
 
-Executed from clean local clones of `release/1.5.0` using `D:\AI-github-export\.venv` (Python 3.12.16), Windows PowerShell 5.1, PowerShell 7.7.1, and Docker Desktop 29.10.1:
+Executed from clean local clones of `release/1.5.0` using the repo `.venv` (Python 3.12.16), Windows PowerShell 5.1, PowerShell 7.7.1, and Docker Desktop 29.10.1:
 
 - [x] **Lint (`ruff check docker comfyui tests scripts`):** `All checks passed!`
 - [x] **Python unit & invariant suite (`pytest -v`):** `115 passed, 1 skipped, 1 warning in 8.79s` (skipped test is `test_voice_benchmark.py`, gated on `RUN_VOICE_BENCHMARK=1`).
@@ -142,6 +142,6 @@ Executed from clean local clones of `release/1.5.0` using `D:\AI-github-export\.
     ```
 11. **Review the branch, push for remote CI, merge to `main`, tag `v1.5.0`, and publish:**
     ```powershell
-    git -C D:\AI-github-export log --oneline 265e603..HEAD
-    git -C D:\AI-github-export push -u origin release/1.5.0
+    git log --oneline 265e603..HEAD
+    git push -u origin release/1.5.0
     ```
