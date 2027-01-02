@@ -195,23 +195,10 @@ if ($Phase -eq "apply") {
     $probe = Get-Content -LiteralPath $probePath -Raw -Encoding UTF8 | ConvertFrom-Json
 
     # Step 19: guard against silent LAN IP/subnet drift when lan-https is enabled
-    if ($hasExistingCfg) {
-        try {
-            $prevLanCfg = Get-Content -LiteralPath $existingCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            $prevLanOn = ($prevLanCfg.PSObject.Properties["lan_enabled"] -and [bool]$prevLanCfg.lan_enabled) -or ($Modules -contains "lan-https") -or $LanMode
-            if ($prevLanOn -and $probe.network -and (-not $RefreshFromProbe) -and [string]::IsNullOrWhiteSpace($LanIp) -and [string]::IsNullOrWhiteSpace($LanSubnet)) {
-                $probedIp = if ($probe.network.ip) { [string]$probe.network.ip } else { "" }
-                $probedSub = if ($probe.network.subnet_cidr) { [string]$probe.network.subnet_cidr } else { "" }
-                $storedIp = if ($prevLanCfg.PSObject.Properties["lan_ip"] -and $prevLanCfg.lan_ip) { [string]$prevLanCfg.lan_ip } else { "" }
-                $storedSub = if ($prevLanCfg.PSObject.Properties["lan_subnet"] -and $prevLanCfg.lan_subnet) { [string]$prevLanCfg.lan_subnet } else { "" }
-                if (($probedIp -and $storedIp -and $probedIp -ne $storedIp) -or ($probedSub -and $storedSub -and $probedSub -ne $storedSub)) {
-                    Write-Host "[ERROR] Network changed since last setup (stored: $storedIp / $storedSub, probed: $probedIp / $probedSub)." -ForegroundColor Red
-                    Write-Host "        Option 1: Keep the configured address explicitly with -LanIp `"$storedIp`" -LanSubnet `"$storedSub`"." -ForegroundColor Yellow
-                    Write-Host "        Option 2: Accept the newly probed address and regenerate config/firewall with -RefreshFromProbe." -ForegroundColor Yellow
-                    exit 1
-                }
-            }
-        } catch {}
+    $drift = Test-LanNetworkDrift -ExistingConfigPath $existingCfgPath -Probe $probe -Modules $Modules -LanMode:$LanMode -LanIp $LanIp -LanSubnet $LanSubnet -RefreshFromProbe:$RefreshFromProbe
+    if ($drift.Drifted) {
+        Write-Host "[ERROR] $($drift.Message)" -ForegroundColor Red
+        exit 1
     }
 
     Write-Host "[2/7] Checking/installing prerequisites..." -ForegroundColor Cyan
@@ -330,6 +317,12 @@ if ($Phase -eq "upgrade") {
         & $probeScript -OutFile $probePath -Json *> $null
     }
     $probe = Get-Content -LiteralPath $probePath -Raw -Encoding UTF8 | ConvertFrom-Json
+
+    $upDrift = Test-LanNetworkDrift -ExistingConfigPath $existingCfgPath -Probe $probe -Modules $Modules -LanMode:$LanMode -LanIp $LanIp -LanSubnet $LanSubnet -RefreshFromProbe:$RefreshFromProbe
+    if ($upDrift.Drifted) {
+        Write-Host "[ERROR] $($upDrift.Message)" -ForegroundColor Red
+        exit 1
+    }
 
     Write-Host "[3/7] Updating stack configuration (preserving user edits)..." -ForegroundColor Cyan
     $initUpArgs = @{ RootDir = $RootDir; ProbeJson = $probePath }

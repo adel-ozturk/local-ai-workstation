@@ -433,6 +433,20 @@ def test_workspace_crud_and_re2_linear_time_safety(mcp_mod, monkeypatch: pytest.
     assert mcp_mod.read_workspace_file("dir/hello.txt").startswith("Error:")
 
 
+def test_write_workspace_file_atomic_overwrite_preserves_original_on_error(mcp_mod, monkeypatch: pytest.MonkeyPatch):
+    assert mcp_mod.write_workspace_file("atomic.txt", "original-content")["ok"] is True
+
+    def fail_replace(src, dst):
+        raise OSError("simulated disk error")
+
+    monkeypatch.setattr(mcp_mod.os, "replace", fail_replace)
+    res = mcp_mod.write_workspace_file("atomic.txt", "corrupted-new", overwrite=True)
+    assert res["ok"] is False
+    assert mcp_mod.read_workspace_file("atomic.txt") == "original-content"
+    leftover_tmps = list(mcp_mod.WORKSPACE.glob(".tmp-*"))
+    assert leftover_tmps == []
+
+
 def test_resolve_public_target_blocks_non_http_ports_and_fritz_suffix(mcp_mod):
     with pytest.raises(ValueError, match="Blocked destination port"):
         mcp_mod._resolve_public_target("https://example.com:22/")

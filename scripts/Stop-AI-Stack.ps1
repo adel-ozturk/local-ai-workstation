@@ -11,18 +11,11 @@ function Test-HasExternalDockerContainers {
     param(
         [string[]]$RunningContainers = @()
     )
-    $stackNames = @(
-        "open-webui",
-        "open-webui-docling",
-        "open-webui-searxng",
-        "open-webui-speaches",
-        "open-webui-tts-router",
-        "open-webui-jupyter",
-        "open-webui-mcp-web",
-        "open-webui-mcp-workspace",
-        "open-webui-mcp-tools",
-        "open-webui-caddy"
-    )
+    $stackNames = if (Get-Command Get-ExpectedStackContainers -ErrorAction SilentlyContinue) {
+        @(Get-ExpectedStackContainers -IncludeLegacy)
+    } else {
+        @("open-webui", "open-webui-docling", "open-webui-searxng", "open-webui-speaches", "open-webui-tts-router", "open-webui-jupyter", "open-webui-mcp-web", "open-webui-mcp-workspace", "open-webui-mcp-tools", "open-webui-caddy")
+    }
     $external = @($RunningContainers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and ($stackNames -notcontains $_.Trim()) })
     return $external
 }

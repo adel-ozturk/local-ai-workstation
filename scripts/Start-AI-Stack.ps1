@@ -200,73 +200,7 @@ if ($dockerReady) {
     exit 1
 }
 
-# 4b. Auto-rebuild local Docker images when their build context hash changed or image is missing (Step 16).
-$lastBuildHashFile = Join-Path $dockerDir ".last_build_hash"
-$buildHashes = [ordered]@{}
-if (Test-Path -LiteralPath $lastBuildHashFile) {
-    try {
-        $bhObj = Get-Content -LiteralPath $lastBuildHashFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        foreach ($bp in $bhObj.PSObject.Properties) { $buildHashes[$bp.Name] = [string]$bp.Value }
-    } catch {}
-}
-$localBuildServices = @()
-if ($activeProfiles -contains "voice") {
-    $localBuildServices += @{ Service = "tts-router"; Image = "local/tts-router:2.1"; Context = (Join-Path $dockerDir "tts-router") }
-}
-if ($activeProfiles -contains "sandbox") {
-    $localBuildServices += @{ Service = "mcp-web"; Image = "local/mcp-tools:1.2"; Context = (Join-Path $dockerDir "mcp-tools") }
-    $localBuildServices += @{ Service = "jupyter"; Image = "local/jupyter-sandbox:1.0"; Context = (Join-Path $dockerDir "jupyter") }
-}
-$builtContextHashes = @{}
-if (-not $Rebuild) {
-    foreach ($svc in $localBuildServices) {
-        $ctxHash = Get-BuildContextHash -ContextDir $svc.Context
-        if ([string]::IsNullOrWhiteSpace($ctxHash)) { continue }
-        $prevHash = if ($buildHashes.Contains($svc.Service)) { $buildHashes[$svc.Service] } else { "" }
-        & docker image inspect $svc.Image *> $null
-        $imgExists = ($LASTEXITCODE -eq 0)
-        if ((-not $imgExists) -or ($prevHash -ne $ctxHash)) {
-            if ($builtContextHashes.ContainsKey($svc.Image) -and $builtContextHashes[$svc.Image] -eq $ctxHash) {
-                $buildHashes[$svc.Service] = $ctxHash
-                continue
-            }
-            Write-Host "      [BUILD] Context changed or image missing for $($svc.Service) ($($svc.Image)); rebuilding..." -ForegroundColor Cyan
-            $bExit = 1
-            Invoke-WithScopedEnv -SetEnv $composeEnv -RemoveEnv @("COMPOSE_PROFILES") -ScriptBlock {
-                Push-Location $dockerDir
-                & docker compose @composeFileArgs build $svc.Service
-                $script:bExit = $LASTEXITCODE
-                Pop-Location
-            }
-            if ($bExit -eq 0) {
-                $buildHashes[$svc.Service] = $ctxHash
-                $builtContextHashes[$svc.Image] = $ctxHash
-            } elseif ($imgExists) {
-                $msg = "Image build failed for $($svc.Service) (exit $bExit); starting stale existing image $($svc.Image)."
-                Write-Host "      [WARN] $msg" -ForegroundColor Yellow
-                $startFailures.Add($msg)
-            } else {
-                $msg = "Image build failed for $($svc.Service) (exit $bExit) and no existing image $($svc.Image) found."
-                Write-Host "      [ERROR] $msg" -ForegroundColor Red
-                $startFailures.Add($msg)
-            }
-        }
-    }
-    if ($buildHashes.Count -gt 0) {
-        Write-Utf8NoBomLf -Path $lastBuildHashFile -Content (($buildHashes | ConvertTo-Json -Depth 3) + "`n")
-    }
-}
-
-# 5. Start Docker Compose stack with secrets and explicit --profile flags scoped strictly to the compose invocation.
-Write-Host "[4/5] Starting Docker stack ($dockerDir, profiles: $(if ($activeProfiles.Count -gt 0) { $activeProfiles -join ',' } else { 'core-only' }))..." -ForegroundColor Yellow
-$profileArgs = New-Object System.Collections.Generic.List[string]
-foreach ($prof in $activeProfiles) {
-    $profileArgs.Add("--profile")
-    $profileArgs.Add($prof)
-}
-$composeArgs = @("compose") + $composeFileArgs + $profileArgs.ToArray() + @("up", "-d", "--remove-orphans")
-if ($Rebuild) { $composeArgs += "--build" }
-
+# 4b. Prepare scoped compose environment (secrets + optional CORS/offline overrides) BEFORE auto-rebuild.
 $composeEnv = @{}
 foreach ($k in $secrets.Keys) { $composeEnv[$k] = $secrets[$k] }
 if (-not [string]::IsNullOrWhiteSpace($composePlan.CorsOverride)) {
@@ -277,6 +211,29 @@ if ($BootstrapOnline) {
     $composeEnv["TRANSFORMERS_OFFLINE"] = "0"
     Write-Host "      [INFO] BootstrapOnline enabled: HF_HUB_OFFLINE=0, TRANSFORMERS_OFFLINE=0" -ForegroundColor DarkCyan
 }
+
+$imgSync = Sync-LocalDockerImages `
+    -DockerDir $dockerDir `
+    -ActiveProfiles $activeProfiles `
+    -ComposeFileArgs $composeFileArgs `
+    -ComposeEnv $composeEnv `
+    -Rebuild:$Rebuild
+foreach ($bf in @($imgSync.Failures)) {
+    $startFailures.Add([string]$bf)
+}
+$localBuildServices = @($imgSync.Services)
+$buildHashes = $imgSync.BuildHashes
+$lastBuildHashFile = $imgSync.HashFile
+
+# 5. Start Docker Compose stack with secrets and explicit --profile flags scoped strictly to the compose invocation.
+Write-Host "[4/5] Starting Docker stack ($dockerDir, profiles: $(if ($activeProfiles.Count -gt 0) { $activeProfiles -join ',' } else { 'core-only' }))..." -ForegroundColor Yellow
+$profileArgs = New-Object System.Collections.Generic.List[string]
+foreach ($prof in $activeProfiles) {
+    $profileArgs.Add("--profile")
+    $profileArgs.Add($prof)
+}
+$composeArgs = @("compose") + $composeFileArgs + $profileArgs.ToArray() + @("up", "-d", "--remove-orphans")
+if ($Rebuild) { $composeArgs += "--build" }
 
 $composeExit = 1
 Invoke-WithScopedEnv -SetEnv $composeEnv -RemoveEnv @("COMPOSE_PROFILES") -ScriptBlock {
@@ -511,13 +468,7 @@ if ($mediaEnabled) {
 }
 
 # 7. Verify all expected active-profile containers are running (Step 18).
-$expectedRunContainers = New-Object System.Collections.Generic.List[string]
-$expectedRunContainers.Add("open-webui")
-if ($activeProfiles -contains "rag") { $expectedRunContainers.Add("open-webui-docling") }
-if ($activeProfiles -contains "search") { $expectedRunContainers.Add("open-webui-searxng") }
-if ($activeProfiles -contains "voice") { $expectedRunContainers.Add("open-webui-speaches"); $expectedRunContainers.Add("open-webui-tts-router") }
-if ($activeProfiles -contains "sandbox") { $expectedRunContainers.Add("open-webui-jupyter"); $expectedRunContainers.Add("open-webui-mcp-web"); $expectedRunContainers.Add("open-webui-mcp-workspace") }
-if ($activeProfiles -contains "lan-https") { $expectedRunContainers.Add("open-webui-caddy") }
+$expectedRunContainers = @(Get-ExpectedStackContainers -Modules (@("core") + $activeProfiles))
 foreach ($ec in $expectedRunContainers) {
     $ecStatus = (& docker inspect -f "{{.State.Status}}" $ec 2>$null | Select-Object -First 1)
     if ($LASTEXITCODE -ne 0 -or "$ecStatus".Trim() -ne "running") {

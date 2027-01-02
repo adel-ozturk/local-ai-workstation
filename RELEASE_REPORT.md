@@ -4,7 +4,7 @@
 - **Base commit:** `265e603` (v1.4.1)
 - **Branch:** `release/1.5.0`
 - **Date:** 2027-01-02
-- **Release status:** All locally executable gates passed from a clean clone (including live Docker Desktop `build-and-smoke`, Caddy `cap_drop: ALL`, `tts-router` live RAM check, real-container integration test, PS 5.1, `pwsh` 7.7.1, `PSScriptAnalyzer`, voice benchmark, catalog hashes, `pip-audit`, and RTX 4070 SUPER chat/VRAM benchmark). Not pushed, tagged, or published.
+- **Release status:** All locally executable gates and GitHub Actions PR #1 CI (`check`, `build-and-smoke`, `integration`, `powershell-tests`) passed, plus all 8 `/ponytail-audit` findings resolved. Ready to merge, tag `v1.5.0`, and publish.
 
 ---
 
@@ -71,7 +71,8 @@ Executed from clean local clones of `release/1.5.0` using the repo `.venv` (Pyth
   - `STEP20_GRANT_REMOVAL_PRESERVED_OK` (removed public grant stays removed after re-sync)
   - `rag.top_k=42` survived, `code_execution.engine=pyodide` & `ui.enable_signup=False` restored, `user.permissions.features.code_interpreter=False`, internal isolation verified, Jupyter kernel API created.
 - [x] **Live host checks (non-destructive):** `Test-DockerLoopbackReachable=True`, `Test-BackendFirewallRules=True`, offline Docling PDF conversion (`DOCLING_CONVERT_OK`), `vram_arbitrator.py` live `reject`/`wait` (`1.0s`) against Ollama `127.0.0.1:11434`, Open WebUI v0.14.0 low-RAM boot (`rag.reranking_model=''`), and `Measure-Stack.ps1 -Workloads chat,vram -ChatModel gemma4:e4b -WarmRuns 5` on RTX 4070 SUPER (`vram_idle=889 MiB`, `vram_used=5753 MiB`, `cold=177.05 tok/s`, `warm median=176.94 tok/s`, range `158.64–182.09 tok/s`).
-- [ ] **Remote GitHub Actions CI run:** **NOT VERIFIED** (branch `release/1.5.0` has not been pushed to GitHub).
+- [x] **Remote GitHub Actions CI run:** PR #1 (`check`, `build-and-smoke`, `integration`, `powershell-tests`) passed green on GitHub Actions.
+- [x] **Post-CI `/ponytail-audit` fixes (8 findings):** Fixed `Start-AI-Stack.ps1` auto-rebuild env scoping, wired `Test-LanNetworkDrift` into `-Phase upgrade`, removed `_MODEL_PRESENCE_CACHE` and `gc.collect()` under `_SYNTH_LOCK` in `tts-router`, made `write_workspace_file` atomic in `mcp-tools`, extracted `Sync-LocalDockerImages`, `Get-ExpectedStackContainers`, and split `Common.psm1` into `Firewall.psm1`, `Backup.psm1`, and `Upgrade.psm1`.
 
 ---
 

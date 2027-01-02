@@ -1,5 +1,4 @@
 import asyncio
-import gc
 import io
 import json
 import logging
@@ -99,7 +98,6 @@ FORMAT_MIME = {
 
 _VOICE_CACHE: OrderedDict[str, Any] = OrderedDict()
 _SYNTH_LOCK = threading.Lock()
-_MODEL_PRESENCE_CACHE: dict[tuple[Path, str], bool] = {}
 _EXTRA_VOICES_CACHE: tuple[tuple[Path, int, int] | None, dict[str, tuple[str, str]], list[dict[str, str]]] = (
     None,
     {},
@@ -248,13 +246,7 @@ def _visible_catalog_voices() -> list[dict[str, str]]:
 
 
 def _has_piper_model(model_file: str) -> bool:
-    key = (MODELS_DIR, model_file)
-    if _MODEL_PRESENCE_CACHE.get(key) is True:
-        return True
-    present = (MODELS_DIR / model_file).is_file()
-    if present:
-        _MODEL_PRESENCE_CACHE[key] = True
-    return present
+    return (MODELS_DIR / model_file).is_file()
 
 
 def _first_installed_piper(
@@ -464,7 +456,6 @@ def _get_piper_voice(model_file: str) -> Any:
 
     while len(_VOICE_CACHE) >= max(1, MAX_CACHED_PIPER_VOICES):
         _VOICE_CACHE.popitem(last=False)
-        gc.collect()
 
     voice = PiperVoice.load(str(model_path))
     _VOICE_CACHE[model_file] = voice

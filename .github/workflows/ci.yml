@@ -72,7 +72,7 @@ jobs:
             echo "Private LAN, drive, or workspace leftover found in tracked files"
             exit 1
           fi
-          if git grep -n 'KI-Setup:' -- ':!tests/test_repo_invariants.py' ':!.github/workflows/ci.yml' ':!scripts/Common.psm1' ':!scripts/harden_firewall.ps1' ':!scripts/Uninstall-AI-Stack.ps1' ':!tests/test_scripts.ps1'; then
+          if git grep -n 'KI-Setup:' -- ':!tests/test_repo_invariants.py' ':!.github/workflows/ci.yml' ':!scripts/Common.psm1' ':!scripts/Firewall.psm1' ':!scripts/harden_firewall.ps1' ':!scripts/Uninstall-AI-Stack.ps1' ':!tests/test_scripts.ps1'; then
             echo "Unexpected KI-Setup: leftover outside legacy firewall cleanup"
             exit 1
           fi

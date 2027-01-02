@@ -34,13 +34,7 @@ function StrictCheck([string]$Msg) { if ($Strict) { Fail $Msg } else { Note $Msg
 Write-Host "=== Local AI Stack Verification (Modules: $($modules -join ', ')) ===" -ForegroundColor Cyan
 
 # 1. Expected containers
-$expectedContainers = New-Object System.Collections.Generic.List[string]
-$expectedContainers.Add("open-webui")
-if ($modules -contains "rag") { $expectedContainers.Add("open-webui-docling") }
-if ($modules -contains "search") { $expectedContainers.Add("open-webui-searxng") }
-if ($modules -contains "voice") { $expectedContainers.Add("open-webui-speaches"); $expectedContainers.Add("open-webui-tts-router") }
-if ($modules -contains "sandbox") { $expectedContainers.Add("open-webui-jupyter"); $expectedContainers.Add("open-webui-mcp-web"); $expectedContainers.Add("open-webui-mcp-workspace") }
-if ($modules -contains "lan-https") { $expectedContainers.Add("open-webui-caddy") }
+$expectedContainers = @(Get-ExpectedStackContainers -Modules $modules)
 
 foreach ($cname in $expectedContainers) {
     $status = docker inspect -f "{{.State.Status}}" $cname 2>$null

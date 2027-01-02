@@ -92,9 +92,9 @@ def test_firewall_script_dynamic_ranges_and_ipv6_block():
     assert "Get-NetFirewallApplicationFilter" in fw
     assert "AI-Stack:" in fw
     assert "Invoke-FirewallRuleSync" in fw
-    common = resolve_repo_path("scripts/Common.psm1").read_text(encoding="utf-8")
-    assert "com.docker.backend.exe" not in common.split("function Get-FirewallExePatterns")[1].split("function Invoke-FirewallRuleSync")[0]
-    assert "\\uv\\python\\" not in common.split("function Get-FirewallExePatterns")[1].split("function Invoke-FirewallRuleSync")[0]
+    fw_mod = resolve_repo_path("scripts/Firewall.psm1").read_text(encoding="utf-8")
+    assert "com.docker.backend.exe" not in fw_mod.split("function Get-FirewallExePatterns")[1].split("function Invoke-FirewallRuleSync")[0]
+    assert "\\uv\\python\\" not in fw_mod.split("function Get-FirewallExePatterns")[1].split("function Invoke-FirewallRuleSync")[0]
 
 
 def test_sync_script_loads_external_vram_arbitrator():
@@ -284,6 +284,7 @@ def test_no_private_workspace_leftovers():
             for needle in forbidden:
                 if needle == "KI-Setup:" and rel in {
                     "scripts/Common.psm1",
+                    "scripts/Firewall.psm1",
                     "scripts/harden_firewall.ps1",
                     "scripts/Uninstall-AI-Stack.ps1",
                     "tests/test_scripts.ps1",

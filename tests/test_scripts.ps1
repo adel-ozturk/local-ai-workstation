@@ -1035,6 +1035,59 @@ try {
     Write-Utf8NoBomLf -Path $p8Probe -Content '{"cpu":{"wmi_available":true},"gpu":{"nvidia":{"present":true,"vram_total_mib":8188,"compute_cap":8.9}},"ram":{"total_gib":16},"tools":{"wsl":{"wsl_enabled":true}},"occupied_ports":{},"network":{"interface":"Ethernet","network_category":"Private"},"recommendation":{"tier":"T2","tier_status":"experimental","recommended_modules":["core","search"],"blocked_modules":{}}}'
     $p8Text = (& powershell -NoProfile -ExecutionPolicy Bypass -File $setupPath -Phase plan -RootDir $repoRoot -ProbeJson $p8Probe | Out-String)
     Assert-True ($p8Text -match 'T2 \(experimental\)') "Step24: -Phase plan displays (experimental) for T2"
+
+    # Audit #2: -Phase upgrade also stops on LAN IP drift without -RefreshFromProbe
+    $driftUpgradeOut = (& powershell -NoProfile -ExecutionPolicy Bypass -File $setupPath -Phase upgrade -RootDir $driftRoot -ProbeJson $driftProbe -Approved 2>&1 | Out-String)
+    Assert-True ($LASTEXITCODE -eq 1 -and $driftUpgradeOut -match 'Network changed' -and $driftUpgradeOut -match '-RefreshFromProbe') "Audit#2: Setup-AI-Workstation -Phase upgrade stops on LAN IP drift"
+
+    # Audit #1 & #5: Sync-LocalDockerImages passes ComposeEnv, hashes context, skips unchanged, and keeps old hash on build failure
+    $syncRoot = Join-Path $s18Root "sync_images"
+    $ttsCtx = Join-Path $syncRoot "docker\tts-router"
+    New-Item -ItemType Directory -Path $ttsCtx -Force | Out-Null
+    Write-Utf8NoBomLf -Path (Join-Path $ttsCtx "Dockerfile") -Content "FROM python:3.12`n"
+    Write-Utf8NoBomLf -Path (Join-Path $ttsCtx "app.py") -Content "print('v1')`n"
+    $script:syncCalls = @()
+    $script:syncSeenEnv = $null
+    $res1 = Sync-LocalDockerImages `
+        -DockerDir (Join-Path $syncRoot "docker") `
+        -ActiveProfiles @("voice") `
+        -ComposeEnv @{ WEBUI_SECRET_KEY = "test-secret-123" } `
+        -InspectImageFn { param($img) $true } `
+        -BuildServiceFn {
+            param($svc, $cEnv)
+            $script:syncCalls += $svc
+            $script:syncSeenEnv = $cEnv["WEBUI_SECRET_KEY"]
+            return 0
+        }
+    Assert-True ($res1.Failures.Count -eq 0 -and ($res1.BuiltServices -contains "tts-router") -and $script:syncSeenEnv -eq "test-secret-123") "Audit#1/#5: Sync-LocalDockerImages builds changed context with ComposeEnv active"
+
+    # Unchanged context skips rebuild
+    $script:syncCalls = @()
+    $res2 = Sync-LocalDockerImages `
+        -DockerDir (Join-Path $syncRoot "docker") `
+        -ActiveProfiles @("voice") `
+        -ComposeEnv @{ WEBUI_SECRET_KEY = "test-secret-123" } `
+        -InspectImageFn { param($img) $true } `
+        -BuildServiceFn { param($svc, $cEnv) $script:syncCalls += $svc; return 0 }
+    Assert-True ($script:syncCalls.Count -eq 0 -and $res2.BuiltServices.Count -eq 0 -and $res2.Failures.Count -eq 0) "Audit#5: Sync-LocalDockerImages skips unchanged context"
+
+    # Changed context with failed build returns failure and preserves previous .last_build_hash
+    $hashFile = Join-Path $syncRoot "docker\.last_build_hash"
+    $prevHash = (Get-Content -LiteralPath $hashFile -Raw | ConvertFrom-Json).'tts-router'
+    Write-Utf8NoBomLf -Path (Join-Path $ttsCtx "app.py") -Content "print('v2-broken')`n"
+    $res3 = Sync-LocalDockerImages `
+        -DockerDir (Join-Path $syncRoot "docker") `
+        -ActiveProfiles @("voice") `
+        -ComposeEnv @{ WEBUI_SECRET_KEY = "test-secret-123" } `
+        -InspectImageFn { param($img) $true } `
+        -BuildServiceFn { param($svc, $cEnv) return 1 }
+    $afterHash = (Get-Content -LiteralPath $hashFile -Raw | ConvertFrom-Json).'tts-router'
+    Assert-True ($res3.Failures.Count -gt 0 -and $afterHash -eq $prevHash) "Audit#5: Sync-LocalDockerImages reports build failure without overwriting .last_build_hash"
+
+    # Audit #6: Get-ExpectedStackContainers single source of truth
+    $coreOnly = @(Get-ExpectedStackContainers -Modules @("core"))
+    $fullStack = @(Get-ExpectedStackContainers -IncludeLegacy)
+    Assert-True ($coreOnly.Count -eq 1 -and $coreOnly[0] -eq "open-webui" -and ($fullStack -contains "open-webui-caddy") -and ($fullStack -contains "open-webui-mcp-tools")) "Audit#6: Get-ExpectedStackContainers returns expected core and full/legacy container lists"
 } finally {
     Remove-Item -LiteralPath $s18Root -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -484,39 +484,6 @@ function Set-ComfyListenFlag {
     return "--listen $BindAddress $trimmed"
 }
 
-function Test-BackendFirewallRules {
-    param(
-        [scriptblock]$CheckRulesScriptBlock = $null
-    )
-    if ($null -ne $CheckRulesScriptBlock) {
-        return [bool](& $CheckRulesScriptBlock)
-    }
-    $rules = @(Get-NetFirewallRule -DisplayName 'AI-Stack:*' -ErrorAction SilentlyContinue | Where-Object {
-        $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' -and $_.Enabled -eq 'True'
-    })
-    if ($rules.Count -eq 0) {
-        return $false
-    }
-    foreach ($port in @('11434', '8188', '8085')) {
-        $matched = $false
-        foreach ($r in $rules) {
-            if ($r.DisplayName -like "*$port*") {
-                $matched = $true
-                break
-            }
-            $pf = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue
-            if ($pf -and ($pf.LocalPort -contains $port)) {
-                $matched = $true
-                break
-            }
-        }
-        if (-not $matched) {
-            return $false
-        }
-    }
-    return $true
-}
-
 function Test-DockerLoopbackReachable {
     param(
         [string]$CaddyImage = "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
@@ -887,495 +854,72 @@ function Get-MemoryBudget {
     }
 }
 
-function Get-FirewallExePatterns {
+function Get-ExpectedStackContainers {
     param(
-        [Parameter(Mandatory = $true)]
-        [string]$InstallRoot
+        [string[]]$Modules = @("core", "rag", "search", "heavy-llm", "voice", "media", "sandbox", "lan-https"),
+        [switch]$IncludeLegacy
     )
-    $cleanRoot = $InstallRoot.TrimEnd('\', '/')
-    return @(
-        '*ollama*.exe',
-        "$cleanRoot\*"
-    )
+    $list = New-Object System.Collections.Generic.List[string]
+    $list.Add("open-webui")
+    if ($Modules -contains "rag") { $list.Add("open-webui-docling") }
+    if ($Modules -contains "search") { $list.Add("open-webui-searxng") }
+    if ($Modules -contains "voice") {
+        $list.Add("open-webui-speaches")
+        $list.Add("open-webui-tts-router")
+    }
+    if ($Modules -contains "sandbox") {
+        $list.Add("open-webui-jupyter")
+        $list.Add("open-webui-mcp-web")
+        $list.Add("open-webui-mcp-workspace")
+        if ($IncludeLegacy) { $list.Add("open-webui-mcp-tools") }
+    }
+    if ($Modules -contains "lan-https") { $list.Add("open-webui-caddy") }
+    return $list.ToArray()
 }
 
-function Invoke-FirewallRuleSync {
+function Test-LanNetworkDrift {
     param(
         [Parameter(Mandatory = $true)]
-        [string]$InstallRoot,
+        [string]$ExistingConfigPath,
 
         [Parameter(Mandatory = $true)]
-        [array]$RuleSpecs,
+        [object]$Probe,
 
-        [Parameter(Mandatory = $true)]
-        [scriptblock]$GetRulesFn,
+        [string[]]$Modules = @(),
 
-        [Parameter(Mandatory = $true)]
-        [scriptblock]$GetAppFilterFn,
+        [switch]$LanMode,
 
-        [Parameter(Mandatory = $true)]
-        [scriptblock]$DisableRuleFn,
+        [string]$LanIp = "",
 
-        [Parameter(Mandatory = $true)]
-        [scriptblock]$NewRuleFn,
+        [string]$LanSubnet = "",
 
-        [Parameter(Mandatory = $true)]
-        [scriptblock]$RemoveRuleFn,
-
-        [string]$DisabledRecordPath = ""
+        [switch]$RefreshFromProbe
     )
-    $patterns = @(Get-FirewallExePatterns -InstallRoot $InstallRoot)
-    if ([string]::IsNullOrWhiteSpace($DisabledRecordPath)) {
-        $DisabledRecordPath = Join-Path $InstallRoot "state\disabled-firewall-rules.json"
+    if (-not (Test-Path -LiteralPath $ExistingConfigPath)) {
+        return @{ Drifted = $false; Message = "" }
     }
-
-    # 1. Create ALL new rules first; roll back only newly created rules if any fails.
-    $oldRules = @(& $GetRulesFn | Where-Object {
-        $_.DisplayName -like 'AI-Stack:*' -or $_.DisplayName -like 'KI-Setup:*'
-    })
-    $createdNames = New-Object System.Collections.Generic.List[string]
     try {
-        foreach ($spec in $RuleSpecs) {
-            $created = & $NewRuleFn $spec
-            if ($created -and $created.Name) {
-                $createdNames.Add([string]$created.Name)
+        $prevLanCfg = Get-Content -LiteralPath $ExistingConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $prevLanOn = ($prevLanCfg.PSObject.Properties["lan_enabled"] -and [bool]$prevLanCfg.lan_enabled) -or ($Modules -contains "lan-https") -or $LanMode
+        if ($prevLanOn -and $Probe -and $Probe.network -and (-not $RefreshFromProbe) -and [string]::IsNullOrWhiteSpace($LanIp) -and [string]::IsNullOrWhiteSpace($LanSubnet)) {
+            $probedIp = if ($Probe.network.ip) { [string]$Probe.network.ip } else { "" }
+            $probedSub = if ($Probe.network.subnet_cidr) { [string]$Probe.network.subnet_cidr } else { "" }
+            $storedIp = if ($prevLanCfg.PSObject.Properties["lan_ip"] -and $prevLanCfg.lan_ip) { [string]$prevLanCfg.lan_ip } else { "" }
+            $storedSub = if ($prevLanCfg.PSObject.Properties["lan_subnet"] -and $prevLanCfg.lan_subnet) { [string]$prevLanCfg.lan_subnet } else { "" }
+            if (($probedIp -and $storedIp -and $probedIp -ne $storedIp) -or ($probedSub -and $storedSub -and $probedSub -ne $storedSub)) {
+                $msg = "Network changed since last setup (stored: $storedIp / $storedSub, probed: $probedIp / $probedSub).`n" +
+                       "        Option 1: Keep the configured address explicitly with -LanIp `"$storedIp`" -LanSubnet `"$storedSub`".`n" +
+                       "        Option 2: Accept the newly probed address and regenerate config/firewall with -RefreshFromProbe."
+                return @{ Drifted = $true; Message = $msg }
             }
         }
-    } catch {
-        foreach ($cn in $createdNames) {
-            try { & $RemoveRuleFn $cn } catch {}
-        }
-        throw "Failed to create firewall rule ($($_.Exception.Message)); rolled back $($createdNames.Count) new rule(s) and preserved existing rules."
-    }
-
-    # 2. Only AFTER all new rules succeed, remove old AI-Stack:* / legacy KI-Setup:* rules.
-    foreach ($old in $oldRules) {
-        if ($old -and $old.Name -and ($createdNames -notcontains [string]$old.Name)) {
-            & $RemoveRuleFn ([string]$old.Name)
-        }
-    }
-
-    # 3. Disable overly broad existing Allow rules ONLY for Ollama and executables inside this install root.
-    $recordedDisabled = New-Object System.Collections.Generic.List[object]
-    $seenRuleNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    if (Test-Path -LiteralPath $DisabledRecordPath) {
-        try {
-            $prevRecs = Get-Content -LiteralPath $DisabledRecordPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            foreach ($r in @($prevRecs.rules)) {
-                if ($r -and $r.name -and $seenRuleNames.Add([string]$r.name)) {
-                    $recordedDisabled.Add($r)
-                }
-            }
-        } catch {}
-    }
-
-    $openAllowRules = @(& $GetRulesFn | Where-Object {
-        $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and [string]$_.Enabled -eq 'True' -and
-        $_.DisplayName -notlike 'AI-Stack:*' -and $_.DisplayName -notlike 'KI-Setup:*'
-    })
-    foreach ($rule in $openAllowRules) {
-        $prog = [string](& $GetAppFilterFn $rule)
-        if ($prog -and ($patterns | Where-Object { $prog -like $_ })) {
-            & $DisableRuleFn ([string]$rule.Name)
-            if ($seenRuleNames.Add([string]$rule.Name)) {
-                $recordedDisabled.Add([ordered]@{
-                    name         = [string]$rule.Name
-                    display_name = [string]$rule.DisplayName
-                    program      = $prog
-                    disabled_at  = (Get-Date -Format "o")
-                })
-            }
-        }
-    }
-    if ($recordedDisabled.Count -gt 0) {
-        $recObj = [ordered]@{
-            schema_version = 1
-            updated_at     = (Get-Date -Format "o")
-            rules          = $recordedDisabled.ToArray()
-        }
-        Write-Utf8NoBomLf -Path $DisabledRecordPath -Content (($recObj | ConvertTo-Json -Depth 5) + "`n")
-    }
-    return @{
-        CreatedCount = $createdNames.Count
-        RemovedOld   = $oldRules.Count
-        DisabledAll  = $recordedDisabled.Count
-    }
+    } catch {}
+    return @{ Drifted = $false; Message = "" }
 }
 
-function Find-LocalPythonExe {
-    param([string]$RootDir = "")
-    if (-not [string]::IsNullOrWhiteSpace($RootDir)) {
-        $venvPy = Join-Path $RootDir ".venv\Scripts\python.exe"
-        if (Test-Path -LiteralPath $venvPy) { return $venvPy }
-    }
-    foreach ($name in @("python", "python3")) {
-        foreach ($cmd in @(Get-Command $name -All -ErrorAction SilentlyContinue)) {
-            if ($cmd.Source -and ($cmd.Source -notlike "*\WindowsApps\*") -and (Test-Path -LiteralPath $cmd.Source)) {
-                return $cmd.Source
-            }
-        }
-    }
-    if (Get-Command uv -ErrorAction SilentlyContinue) {
-        $uvPy = ((& uv python find 2>$null) -join "").Trim()
-        if ($uvPy -and (Test-Path -LiteralPath $uvPy)) { return $uvPy }
-    }
-    return ""
+$script:CommonScriptsDir = $PSScriptRoot
+foreach ($subMod in @("Firewall.psm1", "Backup.psm1", "Upgrade.psm1")) {
+    . ([scriptblock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot $subMod) -Raw -Encoding UTF8)))
 }
 
-function Backup-StackState {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$RootDir,
-
-        [int]$KeepCount = 5,
-
-        [string]$DbPath = "",
-
-        [string]$PythonExe = "",
-
-        [string]$Timestamp = ""
-    )
-    $paths = Resolve-AiStackPaths -RootDir $RootDir
-    $backupsRoot = Join-Path $RootDir "backups"
-    if (-not (Test-Path -LiteralPath $backupsRoot)) {
-        New-Item -ItemType Directory -Path $backupsRoot -Force | Out-Null
-    }
-    if (-not [string]::IsNullOrWhiteSpace($env:USERNAME)) {
-        try {
-            & icacls $backupsRoot /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "SYSTEM:(OI)(CI)F" *> $null
-        } catch {}
-    }
-
-    $ts = if (-not [string]::IsNullOrWhiteSpace($Timestamp)) { $Timestamp } else { (Get-Date -Format "yyyyMMdd-HHmmss") }
-    $destDir = Join-Path $backupsRoot $ts
-    $suffix = 1
-    while (Test-Path -LiteralPath $destDir) {
-        $destDir = Join-Path $backupsRoot "$ts-$suffix"
-        $suffix++
-    }
-    New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-
-    $copyPairs = @(
-        @{ Src = $paths.EnvFile;                                          Dst = (Join-Path $destDir ".env") },
-        @{ Src = (Join-Path $RootDir "stack.config.json");                Dst = (Join-Path $destDir "stack.config.json") },
-        @{ Src = (Join-Path $paths.LlamaDir "presets.ini");               Dst = (Join-Path $destDir "presets.ini") },
-        @{ Src = (Join-Path $paths.DockerDir "Caddyfile");                Dst = (Join-Path $destDir "Caddyfile") },
-        @{ Src = (Join-Path $paths.DockerDir "searxng\settings.yml");     Dst = (Join-Path $destDir "settings.yml") }
-    )
-    $copiedFiles = New-Object System.Collections.Generic.List[string]
-    foreach ($pair in $copyPairs) {
-        if (Test-Path -LiteralPath $pair.Src) {
-            Copy-Item -LiteralPath $pair.Src -Destination $pair.Dst -Force
-            $copiedFiles.Add((Split-Path -Leaf $pair.Dst))
-        }
-    }
-
-    # Back up webui.db using SQLite's online backup API (never a plain file copy).
-    $useExplicitDb = -not [string]::IsNullOrWhiteSpace($DbPath)
-    $resolvedDb = if ($useExplicitDb) { $DbPath } else { Join-Path $paths.DockerDir "data\webui.db" }
-    $dbBackedUp = $false
-    if (Test-Path -LiteralPath $resolvedDb) {
-        $dbDst = Join-Path $destDir "webui.db"
-        $containerRunning = $false
-        if (-not $useExplicitDb -and (Get-Command docker -ErrorAction SilentlyContinue)) {
-            $st = & docker inspect -f "{{.State.Status}}" open-webui 2>$null
-            if ($LASTEXITCODE -eq 0 -and "$st".Trim() -eq "running") { $containerRunning = $true }
-        }
-        if ($containerRunning) {
-            $tmpContainerDst = "/app/backend/data/.backup_tmp.db"
-            $pyBackup = "import sqlite3; s=sqlite3.connect('/app/backend/data/webui.db', timeout=30); d=sqlite3.connect('$tmpContainerDst'); s.backup(d); d.close(); s.close()"
-            & docker exec open-webui python3 -c $pyBackup *> $null
-            if ($LASTEXITCODE -ne 0) {
-                throw "Online SQLite backup inside open-webui container failed (exit $LASTEXITCODE)."
-            }
-            $tmpHost = Join-Path $paths.DockerDir "data\.backup_tmp.db"
-            Move-Item -LiteralPath $tmpHost -Destination $dbDst -Force
-            $dbBackedUp = $true
-        } else {
-            $py = if (-not [string]::IsNullOrWhiteSpace($PythonExe)) { $PythonExe } else { Find-LocalPythonExe -RootDir $RootDir }
-            if ([string]::IsNullOrWhiteSpace($py)) {
-                throw "Cannot perform online SQLite backup of '$resolvedDb': no local Python executable found and open-webui container is not running."
-            }
-            $pyCode = "import sqlite3, sys; s=sqlite3.connect(sys.argv[1], timeout=30); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()"
-            & $py -c $pyCode $resolvedDb $dbDst
-            if ($LASTEXITCODE -ne 0) {
-                throw "Online SQLite backup of '$resolvedDb' failed (exit $LASTEXITCODE)."
-            }
-            $dbBackedUp = $true
-        }
-        $copiedFiles.Add("webui.db")
-    }
-
-    # Retain only the newest $KeepCount backup directories.
-    if ($KeepCount -gt 0) {
-        $allDirs = @(Get-ChildItem -LiteralPath $backupsRoot -Directory | Sort-Object Name -Descending)
-        if ($allDirs.Count -gt $KeepCount) {
-            foreach ($old in $allDirs[$KeepCount..($allDirs.Count - 1)]) {
-                Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    return [ordered]@{
-        backup_dir   = $destDir
-        files        = $copiedFiles.ToArray()
-        db_backed_up = $dbBackedUp
-    }
-}
-
-function Write-ManagedConfigFile {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$RootDir,
-
-        [Parameter(Mandatory = $true)]
-        [string]$Path,
-
-        [Parameter(Mandatory = $true)]
-        [string]$Content,
-
-        [string]$VersionTag = "1.5.0"
-    )
-    $statePath = Join-Path $RootDir "state\generated-files.json"
-    $hashes = [ordered]@{}
-    if (Test-Path -LiteralPath $statePath) {
-        try {
-            $prev = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($prev -and $prev.PSObject.Properties["files"] -and $prev.files) {
-                foreach ($p in $prev.files.PSObject.Properties) {
-                    $hashes[$p.Name] = [string]$p.Value
-                }
-            }
-        } catch {}
-    }
-
-    $normKey = (Resolve-Path -LiteralPath (Split-Path -Parent $Path) -ErrorAction SilentlyContinue)
-    $relKey = if ($normKey) {
-        $fullPath = Join-Path $normKey.Path (Split-Path -Leaf $Path)
-        $rootFull = [System.IO.Path]::GetFullPath($RootDir).TrimEnd('\', '/') + "\"
-        if ($fullPath.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-            $fullPath.Substring($rootFull.Length).Replace('\', '/')
-        } else {
-            $fullPath.Replace('\', '/')
-        }
-    } else {
-        $Path.Replace('\', '/')
-    }
-
-    $normNew = ($Content -replace "`r`n", "`n").TrimEnd("`n") + "`n"
-    $newBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($normNew)
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $newHash = ([BitConverter]::ToString($sha.ComputeHash($newBytes)) -replace '-', '').ToLowerInvariant()
-    } finally {
-        $sha.Dispose()
-    }
-
-    $action = "written"
-    if (Test-Path -LiteralPath $Path) {
-        $curHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($hashes.Contains($relKey)) {
-            if ($curHash -eq $hashes[$relKey]) {
-                Write-Utf8NoBomLf -Path $Path -Content $normNew
-                $hashes[$relKey] = $newHash
-                $action = "regenerated"
-            } elseif ($curHash -eq $newHash) {
-                $hashes[$relKey] = $newHash
-                $action = "unchanged"
-            } else {
-                $newPath = "$Path.new"
-                Write-Utf8NoBomLf -Path $newPath -Content $normNew
-                Write-Host "[KEEP] User edited '$Path'; kept your version and wrote updated template to '$newPath'." -ForegroundColor Yellow
-                $action = "kept_user_edit"
-            }
-        } elseif ($curHash -ne $newHash) {
-            $bakPath = "$Path.before-$VersionTag"
-            if (-not (Test-Path -LiteralPath $bakPath)) {
-                Copy-Item -LiteralPath $Path -Destination $bakPath -Force
-            }
-            Write-Utf8NoBomLf -Path $Path -Content $normNew
-            $hashes[$relKey] = $newHash
-            Write-Host "[UPGRADE] Saved previous '$Path' to '$bakPath' before writing the $VersionTag version." -ForegroundColor Cyan
-            $action = "backed_up_and_written"
-        } else {
-            $hashes[$relKey] = $newHash
-            $action = "recorded"
-        }
-    } else {
-        Write-Utf8NoBomLf -Path $Path -Content $normNew
-        $hashes[$relKey] = $newHash
-        $action = "created"
-    }
-
-    $stateObj = [ordered]@{
-        schema_version = 1
-        updated_at     = (Get-Date -Format "o")
-        files          = $hashes
-    }
-    Write-Utf8NoBomLf -Path $statePath -Content (($stateObj | ConvertTo-Json -Depth 4) + "`n")
-    return $action
-}
-
-function Get-BuildContextHash {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$ContextDir
-    )
-    if (-not (Test-Path -LiteralPath $ContextDir)) {
-        return ""
-    }
-    $rootFull = [System.IO.Path]::GetFullPath($ContextDir).TrimEnd('\', '/') + "\"
-    $files = @(Get-ChildItem -LiteralPath $ContextDir -File -ErrorAction SilentlyContinue | Where-Object {
-        $_.Name -eq "Dockerfile" -or $_.Extension -eq ".py" -or $_.Name -like "requirements*"
-    } | Sort-Object Name)
-    if ($files.Count -eq 0) {
-        return ""
-    }
-    $sb = New-Object System.Text.StringBuilder
-    foreach ($f in $files) {
-        $fh = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $rel = $f.FullName.Substring($rootFull.Length).Replace('\', '/')
-        [void]$sb.AppendLine("$rel`:$fh")
-    }
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($sb.ToString())
-        return ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
-    } finally {
-        $sha.Dispose()
-    }
-}
-
-function Get-RepoStackVersion {
-    param(
-        [string]$RootDir = ""
-    )
-    $candidates = @()
-    if (-not [string]::IsNullOrWhiteSpace($RootDir)) {
-        $candidates += (Join-Path $RootDir "pyproject.toml")
-    }
-    $repoFromMod = Split-Path -Parent $PSScriptRoot
-    if ($repoFromMod) { $candidates += (Join-Path $repoFromMod "pyproject.toml") }
-    foreach ($p in $candidates) {
-        if ($p -and (Test-Path -LiteralPath $p)) {
-            $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-            if ($raw -match '(?m)^version\s*=\s*"([^"]+)"') {
-                return $Matches[1].Trim()
-            }
-        }
-    }
-    return "0.0.0"
-}
-
-function Sync-PinnedGitRepo {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$RepoDir,
-
-        [Parameter(Mandatory = $true)]
-        [string]$TargetCommit,
-
-        [switch]$NoFetch
-    )
-    if (-not (Test-Path -LiteralPath (Join-Path $RepoDir ".git"))) {
-        return @{ Updated = $false; SkippedDirty = $false; Missing = $true; Head = "" }
-    }
-    $head = ((& git -C $RepoDir rev-parse HEAD 2>$null) -join "").Trim()
-    if ($LASTEXITCODE -ne 0) {
-        return @{ Updated = $false; SkippedDirty = $false; Missing = $false; Head = ""; Error = "rev-parse failed" }
-    }
-    if ($head -ieq $TargetCommit) {
-        return @{ Updated = $false; SkippedDirty = $false; Missing = $false; Head = $head }
-    }
-    $dirty = ((& git -C $RepoDir status --porcelain 2>$null) -join "`n").Trim()
-    if (-not [string]::IsNullOrWhiteSpace($dirty)) {
-        Write-Host "[SKIP] Local changes detected in '$RepoDir'; leaving at $head instead of updating to $TargetCommit." -ForegroundColor Yellow
-        return @{ Updated = $false; SkippedDirty = $true; Missing = $false; Head = $head }
-    }
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        if (-not $NoFetch) {
-            & git -C $RepoDir fetch --all --tags 2>$null | Out-Null
-        }
-        & git -C $RepoDir checkout $TargetCommit 2>$null | Out-Null
-        $coExit = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $prevEap
-    }
-    if ($coExit -ne 0) {
-        throw "git checkout '$TargetCommit' failed in '$RepoDir' (exit $coExit)."
-    }
-    $newHead = ((& git -C $RepoDir rev-parse HEAD 2>$null) -join "").Trim()
-    return @{ Updated = $true; SkippedDirty = $false; Missing = $false; Head = $newHead }
-}
-
-function Update-PinnedLlamaServer {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$LlamaDir,
-
-        [Parameter(Mandatory = $true)]
-        [string]$StagingDir,
-
-        [Parameter(Mandatory = $true)]
-        [scriptblock]$HealthCheckFn,
-
-        [scriptblock]$StopProcessFn = $null
-    )
-    $newExe = Join-Path $StagingDir "llama-server.exe"
-    if (-not (Test-Path -LiteralPath $newExe)) {
-        throw "Staging dir '$StagingDir' does not contain llama-server.exe."
-    }
-    $prevDir = "$LlamaDir.prev"
-    if (Test-Path -LiteralPath $prevDir) {
-        Remove-Item -LiteralPath $prevDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if ($null -ne $StopProcessFn) {
-        & $StopProcessFn
-    }
-
-    # Swap current binaries into .prev, preserve non-binary user files (presets.ini, Start-LlamaServer.ps1).
-    New-Item -ItemType Directory -Path $prevDir -Force | Out-Null
-    $swappedOut = New-Object System.Collections.Generic.List[string]
-    if (Test-Path -LiteralPath $LlamaDir) {
-        Get-ChildItem -LiteralPath $LlamaDir -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Extension -in @(".exe", ".dll") } |
-            ForEach-Object {
-                Move-Item -LiteralPath $_.FullName -Destination (Join-Path $prevDir $_.Name) -Force
-                $swappedOut.Add($_.Name)
-            }
-    } else {
-        New-Item -ItemType Directory -Path $LlamaDir -Force | Out-Null
-    }
-
-    $installed = New-Object System.Collections.Generic.List[string]
-    Get-ChildItem -LiteralPath $StagingDir -File -ErrorAction SilentlyContinue | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $LlamaDir $_.Name) -Force
-        $installed.Add($_.Name)
-    }
-
-    $healthy = $false
-    try {
-        $healthy = [bool](& $HealthCheckFn)
-    } catch {
-        $healthy = $false
-    }
-
-    if (-not $healthy) {
-        foreach ($nm in $installed) {
-            $dst = Join-Path $LlamaDir $nm
-            if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }
-        }
-        foreach ($nm in $swappedOut) {
-            $src = Join-Path $prevDir $nm
-            if (Test-Path -LiteralPath $src) { Move-Item -LiteralPath $src -Destination (Join-Path $LlamaDir $nm) -Force }
-        }
-        Remove-Item -LiteralPath $prevDir -Recurse -Force -ErrorAction SilentlyContinue
-        return @{ Swapped = $false; RolledBack = $true }
-    }
-
-    return @{ Swapped = $true; RolledBack = $false; PrevDir = $prevDir }
-}
-
-Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Test-AdminExists, Resolve-EffectiveComposePlan, Get-MemoryBudget, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess, Get-FirewallExePatterns, Invoke-FirewallRuleSync, Find-LocalPythonExe, Backup-StackState, Write-ManagedConfigFile, Get-BuildContextHash, Get-RepoStackVersion, Sync-PinnedGitRepo, Update-PinnedLlamaServer
+Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Get-ExpectedStackContainers, Test-LanNetworkDrift, Test-AdminExists, Resolve-EffectiveComposePlan, Get-MemoryBudget, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess, Get-FirewallExePatterns, Invoke-FirewallRuleSync, Find-LocalPythonExe, Backup-StackState, Write-ManagedConfigFile, Get-BuildContextHash, Sync-LocalDockerImages, Get-RepoStackVersion, Sync-PinnedGitRepo, Update-PinnedLlamaServer

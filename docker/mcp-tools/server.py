@@ -6,6 +6,7 @@ import operator
 import os
 import re
 import socket
+import tempfile
 import urllib.parse
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -245,7 +246,20 @@ def write_workspace_file(path: str, content: str, overwrite: bool = False) -> di
     try:
         WORKSPACE.mkdir(parents=True, exist_ok=True)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(encoded)
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".tmp-", delete=False) as tmp:
+                tmp_path = tmp.name
+                tmp.write(encoded)
+                tmp.flush()
+            os.replace(tmp_path, target)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
     except OSError as exc:
         return {"ok": False, "error": f"Failed to write file: {exc}"}
     return {
