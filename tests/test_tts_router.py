@@ -14,6 +14,7 @@ def tts_mod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("PIPER_MODELS_DIR", str(tmp_path))
     mod = load_project_module("tts_router_app_test", "docker/tts-router/app.py")
     mod.MODELS_DIR = tmp_path
+    mod.reset_language_memory()
     return mod
 
 
@@ -24,11 +25,35 @@ def tts_mod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ("Hello, can you help me check this file today?", "en"),
         ("Merhaba, bugün nasılsın? Çok güzel görünüyor.", "tr"),
         ("Güzel günler", "tr"),
-        ("Okay", "de"),
+        ("Was machst du am Wochenende?", "de"),
+        ("Ich will am Montag los.", "de"),
+        ("Alles klar.", "de"),
+        ("Absolutely!", "en"),
+        ("Perfect.", "en"),
+        ("Let's start.", "en"),
+        ("Exactly.", "en"),
+        ("Peki.", "tr"),
+        ("Maalesef olmaz.", "tr"),
     ],
 )
 def test_detect_language(tts_mod, text: str, expected: str):
+    tts_mod.reset_language_memory()
     assert tts_mod.detect_language(text) == expected
+
+
+def test_detect_language_short_memory_and_ordered_fallback(tts_mod, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("VOICE_LANGUAGES", "en,de,tr")
+    tts_mod.reset_language_memory()
+    # Short text with no prior memory falls back to first language in VOICE_LANGUAGES
+    assert tts_mod.detect_language("OK.") == "en"
+
+    monkeypatch.setenv("VOICE_LANGUAGES", "de,en,tr")
+    tts_mod.reset_language_memory()
+    assert tts_mod.detect_language("OK.") == "de"
+
+    # After a confident English sentence, "OK." stays English
+    assert tts_mod.detect_language("Let's start with the first step.") == "en"
+    assert tts_mod.detect_language("OK.") == "en"
 
 
 def test_resolve_target_explicit_aliases_and_auto(tts_mod):
@@ -44,7 +69,6 @@ def test_resolve_target_explicit_aliases_and_auto(tts_mod):
 
     # When amy.onnx exists locally, auto EN routes to Piper.
     (tts_mod.MODELS_DIR / "en_US-amy-medium.onnx").write_bytes(b"stub")
-    tts_mod._MODEL_PRESENCE_CACHE.clear()
     assert tts_mod.resolve_target("auto", "Hello world, this is a test.")[2] == "amy"
 
 
@@ -180,7 +204,6 @@ def test_filter_available_voices_and_custom_voices_json(tts_mod, monkeypatch: py
         '{"davefx": {"file": "es_ES-davefx-medium.onnx", "lang": "es", "name": "Spanish - DaveFX"}}',
         encoding="utf-8",
     )
-    tts_mod._MODEL_PRESENCE_CACHE.clear()
 
     client = TestClient(tts_mod.app)
     voice_ids = [v["id"] for v in client.get("/v1/audio/voices").json()["voices"]]
@@ -200,7 +223,6 @@ def test_single_language_tie_break_and_kokoro_gating(tts_mod, monkeypatch: pytes
 
     monkeypatch.setenv("VOICE_LANGUAGES", "de")
     (tts_mod.MODELS_DIR / "de_DE-ramona-low.onnx").write_bytes(b"stub")
-    tts_mod._MODEL_PRESENCE_CACHE.clear()
     backend, _, voice, lang = tts_mod.resolve_target("auto", "Hello world")
     assert backend == "piper"
     assert voice == "ramona"
@@ -213,7 +235,6 @@ def test_single_language_tie_break_and_kokoro_gating(tts_mod, monkeypatch: pytes
         '{"siwis": {"file": "fr_FR-siwis-medium.onnx", "lang": "fr", "name": "French - Siwis"}}',
         encoding="utf-8",
     )
-    tts_mod._MODEL_PRESENCE_CACHE.clear()
     assert tts_mod.resolve_target("auto", "Bonjour tout le monde") == ("piper", "fr_FR-siwis-medium.onnx", "siwis", "fr")
     assert tts_mod.resolve_target("auto_hq", "Bonjour tout le monde") == ("piper", "fr_FR-siwis-medium.onnx", "siwis", "fr")
     assert tts_mod.resolve_target("auto_male", "Bonjour tout le monde") == ("piper", "fr_FR-siwis-medium.onnx", "siwis", "fr")
@@ -224,7 +245,6 @@ def test_single_language_tie_break_and_kokoro_gating(tts_mod, monkeypatch: pytes
 
 def test_has_piper_model_does_not_cache_missing_forever(tts_mod, monkeypatch, tmp_path):
     monkeypatch.setattr(tts_mod, "MODELS_DIR", tmp_path)
-    tts_mod._MODEL_PRESENCE_CACHE.clear()
     assert tts_mod._has_piper_model("es_ES-davefx-medium.onnx") is False
     (tmp_path / "es_ES-davefx-medium.onnx").write_bytes(b"onnx")
     assert tts_mod._has_piper_model("es_ES-davefx-medium.onnx") is True
@@ -240,7 +260,6 @@ def test_bilingual_en_fr_routes_french_to_siwis_not_english(tts_mod, monkeypatch
         '{"siwis": {"file": "fr_FR-siwis-medium.onnx", "lang": "fr", "name": "French - Siwis"}}',
         encoding="utf-8",
     )
-    tts_mod._MODEL_PRESENCE_CACHE.clear()
     assert tts_mod.detect_language("Bonjour, comment allez-vous ?") == "fr"
     assert tts_mod.resolve_target("auto", "Bonjour, comment allez-vous ?") == (
         "piper",
@@ -270,7 +289,6 @@ def test_accented_unicode_words_and_disabled_lang_isolation(tts_mod, monkeypatch
         '{"siwis": {"file": "fr_FR-siwis-medium.onnx", "lang": "fr", "name": "French - Siwis"}}',
         encoding="utf-8",
     )
-    tts_mod._MODEL_PRESENCE_CACHE.clear()
     tts_mod._EXTRA_VOICES_CACHE = (None, {}, [])
     assert tts_mod.detect_language("Je viens de Lyon et de Nice") == "fr"
     assert tts_mod.resolve_target("auto", "Je viens de Lyon et de Nice")[2] == "siwis"
@@ -296,3 +314,18 @@ def test_load_extra_voices_mtime_cache_invalidation(tts_mod, monkeypatch: pytest
     )
     ep2, _ = tts_mod._load_extra_voices()
     assert "davefx" in ep2 and "siwis" not in ep2
+
+
+def test_deleted_piper_model_is_detected_immediately(tts_mod, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setattr(tts_mod, "MODELS_DIR", tmp_path)
+    monkeypatch.setenv("TTS_FILTER_AVAILABLE_VOICES", "true")
+    monkeypatch.setenv("VOICE_LANGUAGES", "en")
+    amy_file = tmp_path / "en_US-amy-medium.onnx"
+    amy_file.write_bytes(b"stub")
+    assert tts_mod._has_piper_model("en_US-amy-medium.onnx") is True
+    assert tts_mod.resolve_target("auto", "Hello world")[0] == "piper"
+
+    # Deleting the file must take effect immediately without stale cache
+    amy_file.unlink()
+    assert tts_mod._has_piper_model("en_US-amy-medium.onnx") is False
+    assert tts_mod.resolve_target("auto", "Hello world")[0] == "speaches"

@@ -12,14 +12,16 @@ When no active Intel/AMD iGPU drives the display (`has_igpu = false`), Windows D
 
 ## GPU VRAM Tiers
 
-| Tier | Nominal VRAM | Default Ollama chat | Embeddings (`rag`) | `OLLAMA_CONTEXT_LENGTH` / `MAX_LOADED` | `heavy-llm` | Allowed ComfyUI (`media`) pipelines |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `T0` | 0 GB CUDA (CPU-only) | `qwen3:4b` | `nomic-embed-text:latest` | `4096` / `1` | Disabled | Disabled |
-| `T1` | 6 GB | `qwen3.5:4b` | `qwen3-embedding:0.6b` | `8192` / `1` | Disabled | Disabled |
-| `T2` | 8 GB (e.g., RTX 4060/3070) | `gemma4:e4b` (vision+audio) | `bge-m3:latest` | `8192` / `1` (`2` if `effective_vram >= 7600`) | Disabled (requires 12 GB+ VRAM & 32 GB+ RAM) | `z-image-gguf` (Q4_K_M), `chroma` (Q4_K_M); ComfyUI `--lowvram --reserve-vram 0.6` |
-| `T3` | 12 GB (verified baseline) | `gemma4:12b` | `bge-m3:latest` | `16384` / `2` | Allowed if >=32 GB RAM (`n-cpu-moe=23/24`) | All 4 (`z-image`, `chroma`, `qwen-edit`, `wan-video` if >=32 GB RAM); `--reserve-vram 0.4` |
-| `T4` | 16 GB | `gemma4:12b` | `bge-m3:latest` | `32768` / `2` | Allowed if >=32 GB RAM (`n-cpu-moe=14/16`) | All 4 (`wan-video` if >=32 GB RAM); `--reserve-vram 0.4` |
-| `T5` | 24+ GB | `gemma4:26b` | `bge-m3:latest` | `32768` / `2` | Allowed (`n-cpu-moe=0/4`) | All 4; `--reserve-vram 0.4` |
+Only **T3 (12 GB VRAM, 32 GB RAM)** is **tested**. All other tiers (`T0`, `T1`, `T2`, `T4`, `T5`) are **experimental**.
+
+| Tier | Status | Nominal VRAM | Default Ollama chat | Embeddings (`rag`) | `OLLAMA_CONTEXT_LENGTH` / `MAX_LOADED` | `heavy-llm` | Allowed ComfyUI (`media`) pipelines |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `T0` | experimental | 0 GB CUDA (CPU-only) | `qwen3:4b` | `nomic-embed-text:latest` | `4096` / `1` | Disabled | Disabled |
+| `T1` | experimental | 6 GB | `qwen3.5:4b` | `qwen3-embedding:0.6b` | `8192` / `1` | Disabled | Disabled |
+| `T2` | experimental | 8 GB (e.g., RTX 4060/3070) | `gemma4:e4b` (vision+audio) | `bge-m3:latest` | `8192` / `1` (`2` if `effective_vram >= 7600`) | Disabled (requires 12 GB+ VRAM & 32 GB+ RAM) | `z-image-gguf` (Q4_K_M), `chroma` (Q4_K_M); ComfyUI `--lowvram --reserve-vram 0.6` |
+| `T3` | **tested** (with 32 GB RAM) | 12 GB | `gemma4:12b` | `bge-m3:latest` | `16384` / `2` | Allowed if >=32 GB RAM (`n-cpu-moe=23/24`) | All 4 (`z-image`, `chroma`, `qwen-edit`, `wan-video` if >=32 GB RAM); `--reserve-vram 0.4` |
+| `T4` | experimental | 16 GB | `gemma4:12b` | `bge-m3:latest` | `32768` / `2` | Allowed if >=32 GB RAM (`n-cpu-moe=14/16`) | All 4 (`wan-video` if >=32 GB RAM); `--reserve-vram 0.4` |
+| `T5` | experimental | 24+ GB | `gemma4:26b` | `bge-m3:latest` | `32768` / `2` | Allowed (`n-cpu-moe=0/4`) | All 4; `--reserve-vram 0.4` |
 
 ## NVIDIA Compute Capability and CUDA Driver Rules
 

@@ -1,6 +1,8 @@
 # VRAM, RAM, and Latency Notes
 
-All numbers below were measured on the actual machine: RTX 4070 SUPER (`12,282 MiB` GDDR6X, `504.2 GB/s`), i5-14400F (6P + 4E, no iGPU), 32 GB DDR5-5600 (locked on the HP OMEN board), Samsung 980 PRO 1 TB NVMe.
+> **Note:** Measured by the author on one machine; raw data not recorded. Run `scripts/Measure-Stack.ps1` to capture reproducible JSON benchmark data under `benchmarks/results/`.
+
+Reference hardware (T3, the only tested tier): RTX 4070 SUPER (`12,282 MiB` GDDR6X, `504.2 GB/s`), i5-14400F (6P + 4E, no iGPU), 32 GB DDR5-5600, Samsung 980 PRO 1 TB NVMe. All other tiers (`T0`, `T1`, `T2`, `T4`, `T5`) are experimental.
 
 ## LLM co-residency on 12 GB VRAM
 
@@ -18,22 +20,23 @@ Trade-offs:
 - `qwen4-35b-a3b` takes ~827 MiB headroom, which is just enough to keep `bge-m3` loaded if RAG is used, and drops back to 0 MiB VRAM after 5 minutes idle.
 - `OLLAMA_NUM_PARALLEL=1` avoids duplicating KV caches, so I disabled Open WebUI's automatic title, tag, and follow-up generation; otherwise those background requests queued behind my next chat turn.
 
-## Docker memory caps (8.94 GiB total)
+## Docker per-container memory limits (sum: 9.06 GiB)
 
-Idle usage sits around ~2.4 GiB; caps prevent any single service from starving the 8 GB WSL2 VM.
+Idle usage sits around ~2.4 GiB; per-container limits prevent any single service from starving the 8 GB WSL2 VM. The sum of per-container limits (`9,280 MiB` / `9.06 GiB` across all 9 containers) is **not** a total memory cap — it exceeds the 8 GB VM allocation because not all services peak simultaneously. Use `Setup-AI-Workstation.ps1 -Phase plan` (`Get-MemoryBudget`) to compare enabled container limits against your WSL2 VM and swap.
 
-| Container | Network(s) | RAM cap / PIDs | Notes |
+| Container | Network(s) | RAM limit / PIDs | Notes |
 | :--- | :--- | ---: | :--- |
-| `open-webui` | all 4 | `2816m / 512` | `bge-reranker-v2-m3` on 6 P-cores; BM25 tool search (6 core tools) |
-| `docling` | `services_net` | `2048m / 512` | `OMP_NUM_THREADS=4`, 180s sync wait for scanned PDFs |
-| `speaches` | `services_net` | `1536m / 512` | `faster-whisper-base` INT8 (6 P-cores, TTL 1800s) + Kokoro-82M |
-| `jupyter` | `jupyter_sandbox` | `1024m / 256` | `internal: true` (no internet or host route), `cap_drop: ALL` |
-| `tts-router` | `services_net` | `896m / 256` | 6 Piper ONNX voices (4 cached, 4 threads), 17 selectable voices |
-| `searxng` | `services_net` | `384m / 256` | JSON metasearch, 5 results/query |
-| `mcp-tools` | `mcp_net` | `256m / 128` | 7 tools on `/workspace`, `cap_drop: ALL` |
+| `open-webui` | all 7 | `2816m / 512` | `bge-reranker-v2-m3` on 6 P-cores (skipped in `LOW_RAM_MODE`); BM25 tool search |
+| `docling` | `rag_net` (`internal: true`) | `2048m / 512` | `OMP_NUM_THREADS=4`, 180s sync wait for scanned PDFs |
+| `speaches` | `voice_net` (`internal: true`) | `1536m / 512` | `faster-whisper-base` INT8 (6 P-cores, TTL 1800s) + Kokoro-82M |
+| `jupyter` | `jupyter_sandbox` (`internal: true`) | `1024m / 256` | Air-gapped Python sandbox, `cap_drop: ALL` |
+| `tts-router` | `voice_net` (`internal: true`) | `896m / 256` | `lingua-language-detector` 2.2.0 + Piper ONNX (`MAX_CACHED_PIPER_VOICES=2` in low-RAM mode) |
+| `searxng` | `search_net` | `384m / 256` | JSON metasearch, 5 results/query |
+| `mcp-web` | `mcp_web_net` | `192m / 128` | 3 web/utility tools, no `/workspace` mount, `cap_drop: ALL` |
+| `mcp-workspace` | `mcp_workspace_net` (`internal: true`) | `192m / 128` | 4 `/workspace` file tools, no internet or host route, `cap_drop: ALL` |
 | `caddy` | `edge_net` | `192m / 128` | `:3000` TCP/UDP, `tls internal` |
 
-Total: `9,152 MiB` (`8.94 GiB`).
+Sum of per-container limits: `9,280 MiB` (`9.06 GiB`).
 
 ## ComfyUI image and video timings
 
@@ -55,4 +58,4 @@ Audio runs entirely on the CPU so voice calls never evict a loaded LLM.
 | TTS (`auto`) | `0.95–1.61 s` warm (`4.6 s` cold) | `0.21 s` DE / `0.36 s` EN / `0.26 s` TR |
 | Full round-trip | `~3.6–4.3 s` warm (`> 11 s` cold) | `~1.58–1.78 s` warm |
 
-`auto` uses fast local Piper voices (`ramona` DE, `amy` EN, `antalia` TR). `auto_hq` switches to `lila` (DE) and `Kokoro-82M` (`af_heart`, EN) when speed matters less.
+`auto` uses fast local Piper voices (`ramona` DE, `amy` EN, `antalia` TR). `auto_hq` switches to `lila` (DE) and `Kokoro-82M` (`af_heart`, EN) when speed matters less. Language detection uses `lingua-language-detector==2.2.0` with a shared 60-second short-term memory for utterances under 4 letters or near-tie confidence scores (two simultaneous voice users can affect each other on ambiguous one-word chunks).

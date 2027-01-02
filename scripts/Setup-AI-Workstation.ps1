@@ -10,7 +10,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("plan", "apply", "verify", "diagnose")]
+    [ValidateSet("plan", "apply", "upgrade", "verify", "diagnose")]
     [string]$Phase = "plan",
 
     [string]$RootDir = "",
@@ -41,6 +41,8 @@ param(
 
     [switch]$SkipFirewall,
 
+    [switch]$AcceptUnprotectedBackends,
+
     [switch]$IgnoreDiskCheck,
 
     [switch]$ForceIncompatible,
@@ -68,16 +70,8 @@ $prereqsScript = Join-Path $PSScriptRoot "Install-Prereqs.ps1"
 $initScript = Join-Path $PSScriptRoot "Init-StackConfig.ps1"
 $assetsScript = Join-Path $PSScriptRoot "Install-ModuleAssets.ps1"
 $testScript = Join-Path $PSScriptRoot "Test-AI-Stack.ps1"
-$startScript = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "Start-AI-Stack.ps1")) {
-    Join-Path $PSScriptRoot "Start-AI-Stack.ps1"
-} else {
-    Join-Path $RootDir "Start-KI-Stack.ps1"
-}
-$fwScript = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "harden_firewall.ps1")) {
-    Join-Path $PSScriptRoot "harden_firewall.ps1"
-} else {
-    Join-Path $RootDir "harden_firewall.ps1"
-}
+$startScript = Join-Path $PSScriptRoot "Start-AI-Stack.ps1"
+$fwScript = Join-Path $PSScriptRoot "harden_firewall.ps1"
 
 $probePath = if (-not [string]::IsNullOrWhiteSpace($ProbeJson)) { $ProbeJson } else { Join-Path $RootDir "probe.json" }
 $existingCfgPath = Join-Path $RootDir "stack.config.json"
@@ -133,6 +127,13 @@ if ($Phase -eq "plan") {
     }
 
     $recMods = if ($probe.recommendation -and $probe.recommendation.recommended_modules) { @($probe.recommendation.recommended_modules) } else { @("core", "search") }
+    $wslMemPlan = if ($probe.recommendation -and $probe.recommendation.PSObject.Properties["wsl_memory_gb"] -and $probe.recommendation.wsl_memory_gb) { [int]$probe.recommendation.wsl_memory_gb } else { 8 }
+    $lowRamPlan = if ($probe.recommendation -and $probe.recommendation.PSObject.Properties["low_ram_mode"] -and $null -ne $probe.recommendation.low_ram_mode) { [bool]$probe.recommendation.low_ram_mode } else { $false }
+    $tierStatusPlan = if ($probe.recommendation -and $probe.recommendation.PSObject.Properties["tier_status"] -and $probe.recommendation.tier_status) { [string]$probe.recommendation.tier_status } elseif ($probe.recommendation.tier -eq "T3" -and $probe.ram -and $probe.ram.total_gib -ge 30) { "tested" } else { "experimental" }
+    $memBudgetPlan = Get-MemoryBudget -Modules $recMods -WslMemoryGb $wslMemPlan -SwapGb 4 -LowRamMode $lowRamPlan
+    if ($memBudgetPlan.exceeds_vm) {
+        $warnings.Add($memBudgetPlan.message)
+    }
     $portFlag = if ($suggestedPort -ne 3000) { " -WebUiPort $suggestedPort" } else { "" }
     $nextCmd = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase apply -RootDir `"$RootDir`" -Modules `"$($recMods -join ',')`"$portFlag -Approved"
 
@@ -143,6 +144,8 @@ if ($Phase -eq "plan") {
         probe_file     = $probePath
         install_state  = $existingState
         suggested_port = $suggestedPort
+        tier_status    = $tierStatusPlan
+        memory_budget  = $memBudgetPlan
         warnings       = $warnings.ToArray()
         probe          = $probe
         curated_models = $curated
@@ -155,7 +158,8 @@ if ($Phase -eq "plan") {
         $blockedNames = @(Get-BlockedModuleNames $probe.recommendation.blocked_modules)
         Write-Host "=== Local AI Workstation Plan (Read-Only) ===" -ForegroundColor Cyan
         Write-Host "RootDir:       $RootDir"
-        Write-Host "Tier:          $($probe.recommendation.tier) (Recommended modules: $($recMods -join ', '))" -ForegroundColor Green
+        Write-Host "Tier:          $($probe.recommendation.tier) ($tierStatusPlan) (Recommended modules: $($recMods -join ', '))" -ForegroundColor Green
+        Write-Host "Memory budget: $($memBudgetPlan.message)"
         Write-Host "Blocked mods:  $($blockedNames -join ', ')"
         Write-Host "Suggested port:$suggestedPort"
         if ($warnings.Count -gt 0) {
@@ -178,13 +182,26 @@ if ($Phase -eq "apply") {
         throw "Refusing to install inside OneDrive folder '$RootDir'. Choose a local path like C:\AI or E:\LocalAI (or pass -AllowOneDrive)."
     }
 
-    if (-not (Test-Path -LiteralPath $probePath)) {
-        Write-Host "[1/6] Running hardware probe ($probePath)..." -ForegroundColor Cyan
+    if ($hasExistingCfg) {
+        Write-Host "[BACKUP] Existing install detected; creating online state backup..." -ForegroundColor Cyan
+        $bak = Backup-StackState -RootDir $RootDir
+        Write-Host "      [OK] Backed up $($bak.files -join ', ') to $($bak.backup_dir)" -ForegroundColor Green
+    }
+
+    if ([string]::IsNullOrWhiteSpace($ProbeJson)) {
+        Write-Host "[1/7] Running fresh hardware probe ($probePath)..." -ForegroundColor Cyan
         & $probeScript -OutFile $probePath -Json *> $null
     }
     $probe = Get-Content -LiteralPath $probePath -Raw -Encoding UTF8 | ConvertFrom-Json
 
-    Write-Host "[2/6] Checking/installing prerequisites..." -ForegroundColor Cyan
+    # Step 19: guard against silent LAN IP/subnet drift when lan-https is enabled
+    $drift = Test-LanNetworkDrift -ExistingConfigPath $existingCfgPath -Probe $probe -Modules $Modules -LanMode:$LanMode -LanIp $LanIp -LanSubnet $LanSubnet -RefreshFromProbe:$RefreshFromProbe
+    if ($drift.Drifted) {
+        Write-Host "[ERROR] $($drift.Message)" -ForegroundColor Red
+        exit 1
+    }
+
+    Write-Host "[2/7] Checking/installing prerequisites..." -ForegroundColor Cyan
     & $prereqsScript -RootDir $RootDir -ProbeJson $probePath
     $prExit = $LASTEXITCODE
     $st = Get-InstallState -RootDir $RootDir
@@ -194,7 +211,7 @@ if ($Phase -eq "apply") {
     }
     if ($prExit -ne 0) { exit $prExit }
 
-    Write-Host "[3/6] Generating stack configuration..." -ForegroundColor Cyan
+    Write-Host "[3/7] Generating stack configuration..." -ForegroundColor Cyan
     $initArgs = @{
         RootDir   = $RootDir
         ProbeJson = $probePath
@@ -220,16 +237,11 @@ if ($Phase -eq "apply") {
     if ($AllowOneDrive) { $initArgs["AllowOneDrive"] = $true }
     & $initScript @initArgs
 
-    Write-Host "[4/6] Downloading/installing module assets..." -ForegroundColor Cyan
-    $assetArgs = @{ RootDir = $RootDir }
-    if ($IgnoreDiskCheck) { $assetArgs["IgnoreDiskCheck"] = $true }
-    & $assetsScript @assetArgs
-
     $cfg = Get-Content -LiteralPath (Join-Path $RootDir "stack.config.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     $finalPort = if ($cfg.webui_port) { [int]$cfg.webui_port } else { 3000 }
     $lanEnabled = [bool]$cfg.lan_enabled
 
-    Write-Host "[5/6] Checking Windows Firewall rules..." -ForegroundColor Cyan
+    Write-Host "[4/7] Checking Windows Firewall rules..." -ForegroundColor Cyan
     $existingFw = @(Get-NetFirewallRule -DisplayName 'AI-Stack:*' -ErrorAction SilentlyContinue)
     $hasVeth = (@(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -like 'vEthernet*' })).Count -gt 0
     $fwSig = "$lanEnabled|$($cfg.lan_subnet)|$finalPort|pinned=$hasVeth"
@@ -260,26 +272,103 @@ if ($Phase -eq "apply") {
         Write-Host "      [OK] Firewall rules up to date or -SkipFirewall specified." -ForegroundColor Green
     }
 
-    Write-Host "[6/6] First-boot online cache bootstrap..." -ForegroundColor Cyan
-    & $startScript -RootDir $RootDir -BootstrapOnline -NoBrowser
+    Write-Host "[5/7] Choosing backend bind address and configuring Ollama..." -ForegroundColor Cyan
+    $backendBind = Get-BackendBindAddress -RootDir $RootDir -SkipFirewall:$SkipFirewall -AcceptUnprotectedBackends:$AcceptUnprotectedBackends
+    Write-Host "      [OK] Backend bind address: $backendBind" -ForegroundColor Green
+    $ollamaCtx = if ($probe.recommendation -and $probe.recommendation.ollama_context_length) { [int]$probe.recommendation.ollama_context_length } else { 16384 }
+    $ollamaMaxLoaded = if ($probe.recommendation -and $probe.recommendation.ollama_max_loaded_models) { [int]$probe.recommendation.ollama_max_loaded_models } else { 2 }
+    [void](Set-OllamaHostConfig -RootDir $RootDir -BindAddress $backendBind -OllamaContextLength $ollamaCtx -OllamaMaxLoadedModels $ollamaMaxLoaded)
+
+    Write-Host "[6/7] Downloading/installing module assets..." -ForegroundColor Cyan
+    $assetArgs = @{ RootDir = $RootDir }
+    if ($IgnoreDiskCheck) { $assetArgs["IgnoreDiskCheck"] = $true }
+    & $assetsScript @assetArgs
+
+    Write-Host "[7/7] First-boot online cache bootstrap..." -ForegroundColor Cyan
+    & $startScript -RootDir $RootDir -BootstrapOnline -NoBrowser -AcceptUnprotectedBackends:$AcceptUnprotectedBackends
     if ($LASTEXITCODE -ne 0) {
         throw "Start-AI-Stack.ps1 -BootstrapOnline failed (exit $LASTEXITCODE)."
     }
 
-    $scheme = if ($lanEnabled) { "https" } else { "http" }
     Write-Host "`n=== Action Required Before Final Verification ===" -ForegroundColor Cyan
     if ($lanEnabled) {
-        $caFile = Join-Path $paths.DockerDir "caddy-root-ca.crt"
-        Write-Host "1. Trust Caddy Root CA (opens a Windows Security Warning Yes/No popup — click Yes):" -ForegroundColor Yellow
-        Write-Host "   Import-Certificate -FilePath `"$caFile`" -CertStoreLocation Cert:\CurrentUser\Root"
+        Write-Host "LAN access stays off until you create the admin account at http://localhost:${finalPort}" -ForegroundColor Yellow
     }
-    Write-Host "2. Open ${scheme}://localhost:${finalPort} in your browser and create the first Admin account." -ForegroundColor Yellow
-    Write-Host "3. Then run final sync, offline lock, and strict verification:" -ForegroundColor Yellow
+    Write-Host "1. Open http://localhost:${finalPort} in your browser and create the first Admin account." -ForegroundColor Yellow
+    Write-Host "2. Then run final sync, offline lock, and strict verification:" -ForegroundColor Yellow
     Write-Host "   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase verify -RootDir `"$RootDir`""
     exit 0
 }
 
+if ($Phase -eq "upgrade") {
+    if (-not $Approved) {
+        Write-Host "[BLOCKED] -Phase upgrade requires explicit user approval (-Approved)." -ForegroundColor Red
+        exit 2
+    }
+    if ((Test-IsOneDrivePath $RootDir) -and (-not $AllowOneDrive)) {
+        throw "Refusing to upgrade inside OneDrive folder '$RootDir'."
+    }
+    Write-Host "[1/7] Backing up existing state (online SQLite backup)..." -ForegroundColor Cyan
+    $bak = Backup-StackState -RootDir $RootDir
+    Write-Host "      [OK] Backup saved to $($bak.backup_dir)" -ForegroundColor Green
+
+    if ([string]::IsNullOrWhiteSpace($ProbeJson)) {
+        Write-Host "[2/7] Running fresh hardware probe ($probePath)..." -ForegroundColor Cyan
+        & $probeScript -OutFile $probePath -Json *> $null
+    }
+    $probe = Get-Content -LiteralPath $probePath -Raw -Encoding UTF8 | ConvertFrom-Json
+
+    $upDrift = Test-LanNetworkDrift -ExistingConfigPath $existingCfgPath -Probe $probe -Modules $Modules -LanMode:$LanMode -LanIp $LanIp -LanSubnet $LanSubnet -RefreshFromProbe:$RefreshFromProbe
+    if ($upDrift.Drifted) {
+        Write-Host "[ERROR] $($upDrift.Message)" -ForegroundColor Red
+        exit 1
+    }
+
+    Write-Host "[3/7] Updating stack configuration (preserving user edits)..." -ForegroundColor Cyan
+    $initUpArgs = @{ RootDir = $RootDir; ProbeJson = $probePath }
+    if ($Modules.Count -gt 0) { $initUpArgs["Modules"] = $Modules }
+    if ($LanIp) { $initUpArgs["LanIp"] = $LanIp }
+    if ($LanSubnet) { $initUpArgs["LanSubnet"] = $LanSubnet }
+    if ($RefreshFromProbe) { $initUpArgs["RefreshFromProbe"] = $true }
+    if ($ForceIncompatible) { $initUpArgs["ForceIncompatible"] = $true }
+    & $initScript @initUpArgs
+
+    $cfgUp = Get-Content -LiteralPath (Join-Path $RootDir "stack.config.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    $upPort = if ($cfgUp.webui_port) { [int]$cfgUp.webui_port } else { 3000 }
+    $upLan = [bool]$cfgUp.lan_enabled
+
+    Write-Host "[4/7] Checking Windows Firewall rules..." -ForegroundColor Cyan
+    if ((-not $SkipFirewall) -and (Test-Path -LiteralPath $fwScript) -and (-not (Test-BackendFirewallRules))) {
+        $fwArgList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$fwScript`"", "-WebUiPort", "$upPort")
+        if ($upLan) { $fwArgList += @("-LanSubnet", "`"$($cfgUp.lan_subnet)`"") } else { $fwArgList += "-LocalhostOnly" }
+        $fwProc = Start-Process -FilePath "powershell.exe" -ArgumentList ($fwArgList -join " ") -Verb RunAs -Wait -PassThru
+        if ($fwProc.ExitCode -ne 0) { throw "harden_firewall.ps1 failed (exit $($fwProc.ExitCode))." }
+    }
+
+    Write-Host "[5/7] Updating pinned components & verifying assets..." -ForegroundColor Cyan
+    $assetUpArgs = @{ RootDir = $RootDir }
+    if ($IgnoreDiskCheck) { $assetUpArgs["IgnoreDiskCheck"] = $true }
+    & $assetsScript @assetUpArgs
+
+    Write-Host "[6/7] Rebuilding local Docker images and restarting stack..." -ForegroundColor Cyan
+    & $startScript -RootDir $RootDir -Rebuild -NoBrowser -AcceptUnprotectedBackends:$AcceptUnprotectedBackends
+    if ($LASTEXITCODE -ne 0) { throw "Start-AI-Stack.ps1 -Rebuild failed (exit $LASTEXITCODE)." }
+
+    Write-Host "[7/7] Running strict post-upgrade verification..." -ForegroundColor Cyan
+    & $testScript -RootDir $RootDir -Strict
+    exit $LASTEXITCODE
+}
+
 if ($Phase -eq "verify") {
+    $cfgVerify = if (Test-Path -LiteralPath $existingCfgPath) { Get-Content -LiteralPath $existingCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+    $verifyPort = if ($cfgVerify -and $cfgVerify.webui_port) { [int]$cfgVerify.webui_port } else { 3000 }
+    $verifyLan = if ($cfgVerify -and $cfgVerify.PSObject.Properties["lan_enabled"]) { [bool]$cfgVerify.lan_enabled } else { $false }
+
+    if (-not (Test-AdminExists -DockerDir $paths.DockerDir)) {
+        Write-Host "[BLOCKED] No Open WebUI admin account exists yet. Create the admin account at http://localhost:${verifyPort} first, then re-run '-Phase verify'." -ForegroundColor Red
+        exit 1
+    }
+
     Write-Host "[1/3] Syncing Open WebUI SQLite config..." -ForegroundColor Cyan
     $syncOut = docker exec open-webui python3 /app/sync_webui_config.py 2>&1
     if ($LASTEXITCODE -ne 0) {
@@ -288,9 +377,23 @@ if ($Phase -eq "verify") {
     Write-Host "      $($syncOut -join ' ')" -ForegroundColor Green
 
     Write-Host "[2/3] Locking offline mode (HF_HUB_OFFLINE=1)..." -ForegroundColor Cyan
-    & $startScript -RootDir $RootDir -NoBrowser
+    & $startScript -RootDir $RootDir -NoBrowser -AcceptUnprotectedBackends:$AcceptUnprotectedBackends
     if ($LASTEXITCODE -ne 0) {
         throw "Offline restart failed (exit $LASTEXITCODE)."
+    }
+
+    if ($verifyLan) {
+        $caFile = Join-Path $paths.DockerDir "caddy-root-ca.crt"
+        $caTrusted = @(Get-ChildItem -Path Cert:\LocalMachine\Root, Cert:\CurrentUser\Root -ErrorAction SilentlyContinue | Where-Object { $_.Subject -like '*Caddy Local Authority*' })
+        if ($caTrusted.Count -eq 0) {
+            Set-InstallState -RootDir $RootDir -Stage "awaiting_ca_trust" -Data @{ ca_file = $caFile }
+            Write-Host "`n[ACTION REQUIRED] Caddy is now running and exported its local Root CA to: $caFile" -ForegroundColor Yellow
+            Write-Host "Trust the CA manually (opens a Windows Security Warning Yes/No popup):" -ForegroundColor Yellow
+            Write-Host "  Import-Certificate -FilePath `"$caFile`" -CertStoreLocation Cert:\CurrentUser\Root"
+            Write-Host "Then re-run this exact verify command to complete verification:" -ForegroundColor Yellow
+            Write-Host "  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase verify -RootDir `"$RootDir`""
+            exit 0
+        }
     }
 
     Write-Host "[3/3] Running strict post-install verification..." -ForegroundColor Cyan
@@ -299,7 +402,8 @@ if ($Phase -eq "verify") {
         $verifyFwSig = (Get-Content -LiteralPath $fwSigFileVerify -Raw -ErrorAction SilentlyContinue).Trim()
         $hasVethNow = (@(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -like 'vEthernet*' })).Count -gt 0
         if ($verifyFwSig -like '*|pinned=False' -and $hasVethNow) {
-            Write-Host "[WARN] Firewall Allow rules were applied before WSL2 started (unpinned). Re-run '$fwScript' as Administrator (or '-Phase apply -Approved') to pin them to vEthernet*." -ForegroundColor Yellow
+            Write-Host "[ERROR] Firewall Allow rules were applied before WSL2 started (not pinned to vEthernet*). Re-run '$fwScript' as Administrator (or '-Phase apply -Approved') to pin them, then re-run '-Phase verify'." -ForegroundColor Red
+            exit 1
         }
     }
     & $testScript -RootDir $RootDir -Strict

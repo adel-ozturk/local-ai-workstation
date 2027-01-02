@@ -1,0 +1,10 @@
+{
+  "exceptions": [
+    {
+      "id": "CVE-2026-137940",
+      "package": "pillow",
+      "reason": "Open advisory on pillow 13.0.0 with no upstream fix available as of 2027-01-01; jupyter container is air-gapped (internal: true, admin-only).",
+      "review_date": "2027-04-01"
+    }
+  ]
+}

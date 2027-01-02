@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "local-ai-workstation"
-version = "1.4.1"
+version = "1.5.0"
 description = "Modular Windows 11 local AI workstation (Ollama, Open WebUI, ComfyUI, llama-server, Docling RAG, SearXNG, CPU voice) with hardware-adaptive Agent Skill."
 requires-python = ">=3.12"
 
@@ -19,6 +19,8 @@ dev = [
     "google-re2==1.1.20261208",
     "tzdata==2025.2",
     "pydantic>=2.0",
+    "pyyaml>=6.0",
+    "lingua-language-detector==2.2.0",
 ]
 
 [tool.setuptools]

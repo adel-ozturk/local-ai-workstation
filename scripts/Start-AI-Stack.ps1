@@ -2,6 +2,7 @@ param(
     [switch]$NoBrowser,
     [switch]$Rebuild,
     [switch]$BootstrapOnline,
+    [switch]$AcceptUnprotectedBackends,
     [string]$RootDir = "",
     [string]$LanIp = ''
 )
@@ -38,17 +39,46 @@ try {
 }
 
 $modules = @(Get-AiStackModules -EnvMap $envMap)
-$activeProfiles = @(Get-ComposeProfilesFromModules -Modules $modules)
 $lanHttpsEnabled = ($modules -contains "lan-https")
 $heavyLlmEnabled = ($modules -contains "heavy-llm")
 $mediaEnabled = ($modules -contains "media")
 $lowRamMode = ($envMap.ContainsKey("LOW_RAM_MODE") -and $envMap["LOW_RAM_MODE"] -match '^(?i:1|true|yes)$')
+$startFailures = New-Object System.Collections.Generic.List[string]
+
+# Warn and back up before sync if installed stack_version differs from repo version (Step 17)
+$repoStackVersion = Get-RepoStackVersion -RootDir $RootDir
+$stackCfgPath = Join-Path $RootDir "stack.config.json"
+$versionChanged = $false
+if (Test-Path -LiteralPath $stackCfgPath) {
+    try {
+        $stCfg = Get-Content -LiteralPath $stackCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $installedVer = if ($stCfg.PSObject.Properties["stack_version"] -and $stCfg.stack_version) { [string]$stCfg.stack_version } else { "" }
+        if ($installedVer -and $repoStackVersion -and ($installedVer -ne $repoStackVersion)) {
+            $versionChanged = $true
+            Write-Host "[UPGRADE] Installed stack_version ($installedVer) differs from repo version ($repoStackVersion)." -ForegroundColor Yellow
+            Write-Host "          Recommended: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase upgrade -RootDir `"$RootDir`" -Approved" -ForegroundColor Yellow
+        }
+    } catch {}
+}
 $webUiPort = if ($envMap.ContainsKey("WEBUI_PORT") -and -not [string]::IsNullOrWhiteSpace($envMap["WEBUI_PORT"])) { $envMap["WEBUI_PORT"] } else { "3000" }
 if ([string]::IsNullOrWhiteSpace($LanIp)) {
     $LanIp = if ($envMap.ContainsKey("LAN_IP") -and -not [string]::IsNullOrWhiteSpace($envMap["LAN_IP"])) { $envMap["LAN_IP"] } else { '192.168.1.100' }
 }
-$composeFileArgs = @(Get-ComposeFileArgs -DockerDir $dockerDir -Modules $modules -LowRamMode $lowRamMode)
+$adminExists = Test-AdminExists -DockerDir $dockerDir
+$composePlan = Resolve-EffectiveComposePlan `
+    -DockerDir $dockerDir `
+    -Modules $modules `
+    -WebUiPort $webUiPort `
+    -AdminExists $adminExists `
+    -LowRamMode $lowRamMode `
+    -BootstrapOnline ([bool]$BootstrapOnline)
+$activeProfiles = @($composePlan.ActiveProfiles)
+$composeFileArgs = @($composePlan.ComposeFileArgs)
+$effectiveLanHttps = [bool]$composePlan.EffectiveLanHttps
 Write-Host "Active modules: $($modules -join ', ')" -ForegroundColor DarkCyan
+if (-not [string]::IsNullOrWhiteSpace($composePlan.Notice)) {
+    Write-Host "[SECURITY] $($composePlan.Notice)" -ForegroundColor Yellow
+}
 
 function Test-HttpOk($url, $timeout = 2) {
     try {
@@ -63,10 +93,16 @@ if ($wp) {
     Write-Host "[NOTE] Wallpaper Engine is running (~250-400 MiB VRAM). Pause it if you need maximum VRAM headroom." -ForegroundColor Yellow
 }
 
-# 2. Ensure Ollama host server is running and bound to 0.0.0.0:11434 (not loopback-only) so WSL2/Docker can reach it.
+$backendBind = Get-StoredBackendBind -RootDir $RootDir
+if ($backendBind -eq "0.0.0.0" -and (-not $AcceptUnprotectedBackends) -and (-not (Test-BackendFirewallRules))) {
+    Write-Host "[ERROR] backend_bind is 0.0.0.0, but AI-Stack:* Windows Firewall block rules for ports 11434, 8188, and 8085 are missing. Run scripts\harden_firewall.ps1 as Administrator first (or pass -AcceptUnprotectedBackends)." -ForegroundColor Red
+    exit 1
+}
+
+# 2. Ensure Ollama host server is running on the configured bind address ($backendBind:11434).
 $ollamaRunning = Test-HttpOk "http://127.0.0.1:11434/api/version"
-$ollamaLoopbackOnly = $false
-if ($ollamaRunning) {
+$ollamaNeedsBindRestart = $false
+if ($ollamaRunning -and $backendBind -eq "0.0.0.0") {
     $ollamaListeners = @(
         try {
             [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
@@ -75,19 +111,19 @@ if ($ollamaRunning) {
         } catch { @() }
     )
     if ($ollamaListeners.Count -gt 0 -and -not ($ollamaListeners | Where-Object { $_ -in @("0.0.0.0", "::") })) {
-        $ollamaLoopbackOnly = $true
-        Write-Host "[1/5] Ollama is bound to loopback only ($($ollamaListeners -join ', ')); restarting on 0.0.0.0:11434 for Docker/WSL2..." -ForegroundColor Yellow
+        $ollamaNeedsBindRestart = $true
+        Write-Host "[1/5] Ollama is bound to loopback only ($($ollamaListeners -join ', ')); restarting on ${backendBind}:11434 for Docker/WSL2..." -ForegroundColor Yellow
         Get-Process -Name "ollama", "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 1
     }
 }
-    if (-not $ollamaRunning -or $ollamaLoopbackOnly) {
-    if (-not $ollamaLoopbackOnly) { Write-Host "[1/5] Starting Ollama server..." -ForegroundColor Yellow }
-    $ok = Start-OllamaHost -TimeoutSeconds 30 -Restart:$ollamaLoopbackOnly
-    if ($ok) { Write-Host "      [OK] Ollama ready (0.0.0.0:11434)" -ForegroundColor Green }
+if (-not $ollamaRunning -or $ollamaNeedsBindRestart) {
+    if (-not $ollamaNeedsBindRestart) { Write-Host "[1/5] Starting Ollama server (${backendBind}:11434)..." -ForegroundColor Yellow }
+    $ok = Start-OllamaHost -RootDir $RootDir -BindAddress $backendBind -TimeoutSeconds 30 -Restart:$ollamaNeedsBindRestart
+    if ($ok) { Write-Host "      [OK] Ollama ready (${backendBind}:11434)" -ForegroundColor Green }
     else     { Write-Host "      [WARN] Ollama is not responding yet on port 11434" -ForegroundColor Red }
 } else {
-    Write-Host "[1/5] Ollama is already running (0.0.0.0:11434)" -ForegroundColor Green
+    Write-Host "[1/5] Ollama is already running (${backendBind}:11434)" -ForegroundColor Green
 }
 
 # Compute llama-server API key hash once for both Step [2/5] (llama-server) and Step [5/5] (ComfyUI)
@@ -110,7 +146,7 @@ if ($heavyLlmEnabled) {
         if (-not $llamaUp) {
             Write-Host "[2/5] Starting llama-server router (port 8085, 0 MiB idle VRAM)..." -ForegroundColor Yellow
             try {
-                & $llamaLauncher -Silent -ApiKey $secrets["LLAMA_SERVER_API_KEY"]
+                & $llamaLauncher -Silent -ApiKey $secrets["LLAMA_SERVER_API_KEY"] -BindAddress $backendBind -AcceptUnprotectedBackends:$AcceptUnprotectedBackends
                 Write-Utf8NoBomLf -Path $llamaRouterKeyHashFile -Content "$curLlamaKeyHash`n"
             } catch {
                 Write-Host "      [WARN] llama-server skipped: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -164,6 +200,31 @@ if ($dockerReady) {
     exit 1
 }
 
+# 4b. Prepare scoped compose environment (secrets + optional CORS/offline overrides) BEFORE auto-rebuild.
+$composeEnv = @{}
+foreach ($k in $secrets.Keys) { $composeEnv[$k] = $secrets[$k] }
+if (-not [string]::IsNullOrWhiteSpace($composePlan.CorsOverride)) {
+    $composeEnv["CORS_ALLOW_ORIGIN"] = $composePlan.CorsOverride
+}
+if ($BootstrapOnline) {
+    $composeEnv["HF_HUB_OFFLINE"] = "0"
+    $composeEnv["TRANSFORMERS_OFFLINE"] = "0"
+    Write-Host "      [INFO] BootstrapOnline enabled: HF_HUB_OFFLINE=0, TRANSFORMERS_OFFLINE=0" -ForegroundColor DarkCyan
+}
+
+$imgSync = Sync-LocalDockerImages `
+    -DockerDir $dockerDir `
+    -ActiveProfiles $activeProfiles `
+    -ComposeFileArgs $composeFileArgs `
+    -ComposeEnv $composeEnv `
+    -Rebuild:$Rebuild
+foreach ($bf in @($imgSync.Failures)) {
+    $startFailures.Add([string]$bf)
+}
+$localBuildServices = @($imgSync.Services)
+$buildHashes = $imgSync.BuildHashes
+$lastBuildHashFile = $imgSync.HashFile
+
 # 5. Start Docker Compose stack with secrets and explicit --profile flags scoped strictly to the compose invocation.
 Write-Host "[4/5] Starting Docker stack ($dockerDir, profiles: $(if ($activeProfiles.Count -gt 0) { $activeProfiles -join ',' } else { 'core-only' }))..." -ForegroundColor Yellow
 $profileArgs = New-Object System.Collections.Generic.List[string]
@@ -173,14 +234,6 @@ foreach ($prof in $activeProfiles) {
 }
 $composeArgs = @("compose") + $composeFileArgs + $profileArgs.ToArray() + @("up", "-d", "--remove-orphans")
 if ($Rebuild) { $composeArgs += "--build" }
-
-$composeEnv = @{}
-foreach ($k in $secrets.Keys) { $composeEnv[$k] = $secrets[$k] }
-if ($BootstrapOnline) {
-    $composeEnv["HF_HUB_OFFLINE"] = "0"
-    $composeEnv["TRANSFORMERS_OFFLINE"] = "0"
-    Write-Host "      [INFO] BootstrapOnline enabled: HF_HUB_OFFLINE=0, TRANSFORMERS_OFFLINE=0" -ForegroundColor DarkCyan
-}
 
 $composeExit = 1
 Invoke-WithScopedEnv -SetEnv $composeEnv -RemoveEnv @("COMPOSE_PROFILES") -ScriptBlock {
@@ -193,13 +246,22 @@ if ($composeExit -ne 0) {
     Write-Host "      [ERROR] docker compose up failed (exit $composeExit). Aborting startup." -ForegroundColor Red
     exit $composeExit
 }
+if ($Rebuild) {
+    foreach ($svc in $localBuildServices) {
+        $ctxHash = Get-BuildContextHash -ContextDir $svc.Context
+        if (-not [string]::IsNullOrWhiteSpace($ctxHash)) { $buildHashes[$svc.Service] = $ctxHash }
+    }
+    if ($buildHashes.Count -gt 0) {
+        Write-Utf8NoBomLf -Path $lastBuildHashFile -Content (($buildHashes | ConvertTo-Json -Depth 3) + "`n")
+    }
+}
 
 # Reconcile deactivated profile containers so disabling a module stops/removes its stale container.
 $profileContainerMap = @{
     "rag"       = @("open-webui-docling")
     "search"    = @("open-webui-searxng")
     "voice"     = @("open-webui-speaches", "open-webui-tts-router")
-    "sandbox"   = @("open-webui-jupyter", "open-webui-mcp-tools")
+    "sandbox"   = @("open-webui-jupyter", "open-webui-mcp-web", "open-webui-mcp-workspace", "open-webui-mcp-tools")
     "lan-https" = @("open-webui-caddy")
 }
 $deactivatedRemoved = $false
@@ -255,28 +317,52 @@ if ($webuiReady) {
             }
         }
         if ($modules -contains "rag") {
-            Write-Host "      [BOOTSTRAP] Pre-caching BAAI/bge-reranker-v2-m3 into /app/backend/data/cache/embedding/models..." -ForegroundColor DarkCyan
-            $rrOut = docker exec -e HF_HUB_OFFLINE=0 -e TRANSFORMERS_OFFLINE=0 open-webui python3 -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-reranker-v2-m3', cache_dir='/app/backend/data/cache/embedding/models')" 2>&1
-            if ($LASTEXITCODE -eq 0) { Write-Host "      [OK]   Cached BAAI/bge-reranker-v2-m3" -ForegroundColor Green }
-            else { $bootstrapFailed = $true; Write-Host "      [ERROR] Failed to cache BAAI/bge-reranker-v2-m3 (exit $LASTEXITCODE): $($rrOut -join ' ')" -ForegroundColor Red }
-        }
-        if ($lanHttpsEnabled) {
-            $caddyRoot = Join-Path $dockerDir "caddy\data\caddy\pki\authorities\local\root.crt"
-            $caExported = $false
-            for ($i = 0; $i -lt 15; $i++) {
-                if (Test-Path -LiteralPath $caddyRoot) {
-                    Copy-Item -LiteralPath $caddyRoot -Destination (Join-Path $dockerDir "caddy-root-ca.crt") -Force
-                    $caExported = $true
-                    break
-                }
-                Start-Sleep -Seconds 2
-            }
-            if ($caExported) {
-                Write-Host "      [OK]   Exported caddy-root-ca.crt (trust on Windows via: Import-Certificate -FilePath `"$dockerDir\caddy-root-ca.crt`" -CertStoreLocation Cert:\CurrentUser\Root)" -ForegroundColor Green
+            Write-Host "      [BOOTSTRAP] Pre-caching Docling models while bootstrap_net is attached..." -ForegroundColor DarkCyan
+            $docOut = docker exec open-webui-docling docling-tools models download 2>&1
+            if ($LASTEXITCODE -eq 0) { Write-Host "      [OK]   Cached Docling models" -ForegroundColor Green }
+            else { Write-Host "      [WARN] docling-tools models download returned exit ${LASTEXITCODE}: $($docOut -join ' ')" -ForegroundColor Yellow }
+
+            $rerankModel = if ($envMap.ContainsKey("RAG_RERANKING_MODEL")) { $envMap["RAG_RERANKING_MODEL"].Trim() } else { "BAAI/bge-reranker-v2-m3" }
+            if ($lowRamMode -or [string]::IsNullOrWhiteSpace($rerankModel)) {
+                Write-Host "      [BOOTSTRAP] Skipping reranker download (LOW_RAM_MODE=$lowRamMode, RAG_RERANKING_MODEL='$rerankModel')." -ForegroundColor DarkGray
             } else {
-                $bootstrapFailed = $true
-                Write-Host "      [ERROR] Caddy local PKI root.crt did not appear within 30s; check 'docker logs open-webui-caddy'." -ForegroundColor Red
+                Write-Host "      [BOOTSTRAP] Pre-caching $rerankModel into /app/backend/data/cache/embedding/models..." -ForegroundColor DarkCyan
+                $rrOut = docker exec -e HF_HUB_OFFLINE=0 -e TRANSFORMERS_OFFLINE=0 open-webui python3 -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-reranker-v2-m3', cache_dir='/app/backend/data/cache/embedding/models')" 2>&1
+                if ($LASTEXITCODE -eq 0) { Write-Host "      [OK]   Cached $rerankModel" -ForegroundColor Green }
+                else { $bootstrapFailed = $true; Write-Host "      [ERROR] Failed to cache $rerankModel (exit $LASTEXITCODE): $($rrOut -join ' ')" -ForegroundColor Red }
             }
+        }
+    }
+    if ($effectiveLanHttps) {
+        $caddyDataDir = Join-Path $dockerDir "caddy\data"
+        $caddyRoot = Join-Path $caddyDataDir "caddy\pki\authorities\local\root.crt"
+        $caDest = Join-Path $dockerDir "caddy-root-ca.crt"
+        $caExported = $false
+        for ($i = 0; $i -lt 15; $i++) {
+            if (Test-Path -LiteralPath $caddyRoot) {
+                Copy-Item -LiteralPath $caddyRoot -Destination $caDest -Force
+                $caExported = $true
+                break
+            }
+            Start-Sleep -Seconds 2
+        }
+        if ($caExported) {
+            if (Test-Path -LiteralPath $caddyDataDir) {
+                try {
+                    & icacls $caddyDataDir /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "SYSTEM:(OI)(CI)F" *> $null
+                } catch {}
+            }
+            Write-Host "      [OK]   Exported caddy-root-ca.crt (trust on Windows via: Import-Certificate -FilePath `"$caDest`" -CertStoreLocation Cert:\CurrentUser\Root)" -ForegroundColor Green
+        } else {
+            Write-Host "      [WARN] Caddy local PKI root.crt did not appear within 30s; check 'docker logs open-webui-caddy'." -ForegroundColor Yellow
+        }
+    }
+    if ($versionChanged) {
+        try {
+            $bakVer = Backup-StackState -RootDir $RootDir
+            Write-Host "      [BACKUP] Backed up state before version-change sync: $($bakVer.backup_dir)" -ForegroundColor Cyan
+        } catch {
+            Write-Host "      [WARN] Pre-sync backup failed: $($_.Exception.Message)" -ForegroundColor Yellow
         }
     }
     $syncOutput = docker exec open-webui python3 /app/sync_webui_config.py 2>&1
@@ -304,12 +390,16 @@ if ($webuiReady) {
         }
         Write-Utf8NoBomLf -Path $hashFile -Content "$curHash`n"
     } else {
+        $syncFailMsg = "sync_webui_config.py failed (exit $LASTEXITCODE): $($syncOutput -join ' ')"
+        $startFailures.Add($syncFailMsg)
         if ($BootstrapOnline) { $bootstrapFailed = $true }
-        Write-Host "      [WARN] sync_webui_config.py failed (exit $LASTEXITCODE): $($syncOutput -join ' ')" -ForegroundColor Red
+        Write-Host "      [WARN] $syncFailMsg" -ForegroundColor Red
     }
 } else {
+    $healthFailMsg = "Open WebUI did not pass /health within $($webuiMaxChecks * 2)s; skipped sync_webui_config.py"
+    $startFailures.Add($healthFailMsg)
     if ($BootstrapOnline) { $bootstrapFailed = $true }
-    Write-Host "      [WARN] Open WebUI did not pass /health within $($webuiMaxChecks * 2)s; skipped sync_webui_config.py" -ForegroundColor Yellow
+    Write-Host "      [WARN] $healthFailMsg" -ForegroundColor Yellow
 }
 
 # 6. Start native ComfyUI (only when media module is enabled) with ONLY LLAMA_SERVER_API_KEY.
@@ -324,11 +414,12 @@ if ($mediaEnabled) {
         $comfyRunning = Test-HttpOk "http://127.0.0.1:8188/system_stats"
     }
     if (-not $comfyRunning) {
-        $comfyFlags = if ($envMap.ContainsKey("COMFYUI_FLAGS") -and -not [string]::IsNullOrWhiteSpace($envMap["COMFYUI_FLAGS"])) {
+        $rawComfyFlags = if ($envMap.ContainsKey("COMFYUI_FLAGS") -and -not [string]::IsNullOrWhiteSpace($envMap["COMFYUI_FLAGS"])) {
             $envMap["COMFYUI_FLAGS"]
         } else {
-            "--listen 0.0.0.0 --port 8188 --reserve-vram 0.4 --use-sage-attention --preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
+            "--port 8188 --reserve-vram 0.4 --use-sage-attention --preview-method none --disable-auto-launch --disable-partner-nodes --disable-metadata"
         }
+        $comfyFlags = Set-ComfyListenFlag -Flags $rawComfyFlags -BindAddress $backendBind
         Write-Host "[5/5] Starting native ComfyUI (port 8188)..." -ForegroundColor Yellow
         $py = Join-Path $comfyDir ".venv\Scripts\python.exe"
         $comfyMain = Join-Path $comfyDir "main.py"
@@ -376,7 +467,16 @@ if ($mediaEnabled) {
     }
 }
 
-# 7. Status summary.
+# 7. Verify all expected active-profile containers are running (Step 18).
+$expectedRunContainers = @(Get-ExpectedStackContainers -Modules (@("core") + $activeProfiles))
+foreach ($ec in $expectedRunContainers) {
+    $ecStatus = (& docker inspect -f "{{.State.Status}}" $ec 2>$null | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or "$ecStatus".Trim() -ne "running") {
+        $startFailures.Add("Expected container not running: $ec (status='$ecStatus')")
+    }
+}
+
+# 8. Status summary & honest exit code (Step 18).
 Write-Host ""
 Write-Host "=== Stack status ===" -ForegroundColor Cyan
 docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
@@ -384,11 +484,13 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     $vram = nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv,noheader
     Write-Host "GPU VRAM (used / free / total): $vram" -ForegroundColor Cyan
 }
-$localScheme = if ($lanHttpsEnabled) { "https" } else { "http" }
+$localScheme = if ($effectiveLanHttps) { "https" } else { "http" }
 $localUrl = "${localScheme}://localhost:${webUiPort}"
 Write-Host "Web UI (local): $localUrl" -ForegroundColor Green
-if ($lanHttpsEnabled) {
+if ($effectiveLanHttps) {
     Write-Host "Web UI (LAN):   https://${LanIp}:${webUiPort}" -ForegroundColor Green
+} elseif ($lanHttpsEnabled) {
+    Write-Host "Web UI (LAN):   [HELD OFF until admin account is created at $localUrl]" -ForegroundColor Yellow
 }
 Write-Host ""
 
@@ -396,6 +498,13 @@ if (-not $NoBrowser) {
     Start-Process $localUrl
 }
 if ($BootstrapOnline -and $bootstrapFailed) {
-    Write-Host "[ERROR] One or more -BootstrapOnline cache/sync steps failed. Resolve the errors above before switching to offline mode." -ForegroundColor Red
+    $startFailures.Add("One or more -BootstrapOnline cache/sync steps failed.")
+}
+if ($startFailures.Count -gt 0) {
+    Write-Host "[ERROR] Stack startup finished with $($startFailures.Count) failure(s):" -ForegroundColor Red
+    foreach ($sf in $startFailures) {
+        Write-Host "  - $sf" -ForegroundColor Red
+    }
     exit 1
 }
+exit 0

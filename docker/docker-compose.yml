@@ -6,6 +6,9 @@ services:
     restart: unless-stopped
     mem_limit: 2816m
     pids_limit: 512
+    cap_drop:
+      - ALL
+    # read_only is omitted for open-webui because the upstream image writes runtime files under /app/backend.
     security_opt:
       - no-new-privileges:true
     # Internal only; exposed to LAN strictly through Caddy (TLS 1.3 + HTTP/3).
@@ -13,8 +16,11 @@ services:
       - "8080"
     networks:
       - edge_net
-      - services_net
-      - mcp_net
+      - rag_net
+      - voice_net
+      - search_net
+      - mcp_web_net
+      - mcp_workspace_net
       - jupyter_sandbox
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -92,17 +98,21 @@ services:
       - AUDIO_TTS_MODEL=auto-de-en-tr
       - AUDIO_TTS_VOICE=auto
       - AUDIO_TTS_SPLIT_ON=punctuation
-      # Air-gapped Jupyter code execution backend (admin-only via sync_webui_config.py)
+      # Optional comma-separated Ollama chat models to expose publicly on first creation
+      - CHAT_MODELS=${CHAT_MODELS:-}
+      # Air-gapped Jupyter code interpreter (admin/granted only; "Run" button uses in-browser Pyodide)
       - ENABLE_CODE_EXECUTION=${ENABLE_SANDBOX:-True}
-      - CODE_EXECUTION_ENGINE=jupyter
-      - CODE_EXECUTION_JUPYTER_URL=http://jupyter:8888
-      - CODE_EXECUTION_JUPYTER_AUTH=token
-      - CODE_EXECUTION_JUPYTER_AUTH_TOKEN=${JUPYTER_TOKEN:?JUPYTER_TOKEN must be set in .env}
-      - CODE_EXECUTION_JUPYTER_TIMEOUT=120
+      - CODE_EXECUTION_ENGINE=pyodide
       - ENABLE_CODE_INTERPRETER=${ENABLE_SANDBOX:-True}
       - CODE_INTERPRETER_ENGINE=jupyter
-      # MCP tool server (admin-only via access_grants=[] in sync_webui_config.py)
+      - CODE_INTERPRETER_JUPYTER_URL=http://jupyter:8888
+      - CODE_INTERPRETER_JUPYTER_AUTH=token
+      - CODE_INTERPRETER_JUPYTER_AUTH_TOKEN=${JUPYTER_TOKEN:?JUPYTER_TOKEN must be set in .env}
+      - CODE_INTERPRETER_JUPYTER_TIMEOUT=120
+      # MCP tool servers (admin-only via access_grants=[] in sync_webui_config.py)
       - ENABLE_TOOL_SERVERS=${ENABLE_SANDBOX:-True}
+      - ENABLE_TOOL_PERMISSIONS=True
+      - ENABLE_TOOL_PERMISSIONS_AUTO=True
       # Local image and video generation via native ComfyUI + ollama_vram_guard
       - ENABLE_IMAGE_GENERATION=${ENABLE_IMAGE_GEN:-True}
       - ENABLE_IMAGE_PROMPT_GENERATION=False
@@ -132,12 +142,17 @@ services:
     restart: unless-stopped
     mem_limit: 1536m
     pids_limit: 512
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,nosuid
     security_opt:
       - no-new-privileges:true
     expose:
       - "8000"
     networks:
-      - services_net
+      - voice_net
     environment:
       - WHISPER__INFERENCE_DEVICE=cpu
       - WHISPER__COMPUTE_TYPE=int8
@@ -177,7 +192,7 @@ services:
     expose:
       - "8001"
     networks:
-      - services_net
+      - voice_net
     environment:
       - SPEACHES_BASE_URL=http://speaches:8000
       - PIPER_MODELS_DIR=/models
@@ -228,16 +243,16 @@ services:
       timeout: 5s
       retries: 3
 
-  mcp-tools:
-    # Streamable-HTTP MCP tool server (isolated mcp_net, DNS-pinned SSRF checks, admin-only)
+  mcp-web:
+    # Streamable-HTTP MCP web/utility server (outbound web only, NO /workspace mount)
     profiles: ["sandbox"]
     build:
       context: ./mcp-tools
       dockerfile: Dockerfile
-    image: local/mcp-tools:1.1
-    container_name: open-webui-mcp-tools
+    image: local/mcp-tools:1.2
+    container_name: open-webui-mcp-web
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: 192m
     pids_limit: 128
     cap_drop:
       - ALL
@@ -249,8 +264,39 @@ services:
     expose:
       - "8002"
     networks:
-      - mcp_net
+      - mcp_web_net
     environment:
+      - MCP_TOOLSET=web
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 8002), 2); s.close()"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
+  mcp-workspace:
+    # Streamable-HTTP MCP workspace server (internal: true -> NO internet or host route)
+    profiles: ["sandbox"]
+    build:
+      context: ./mcp-tools
+      dockerfile: Dockerfile
+    image: local/mcp-tools:1.2
+    container_name: open-webui-mcp-workspace
+    restart: unless-stopped
+    mem_limit: 192m
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "8002"
+    networks:
+      - mcp_workspace_net
+    environment:
+      - MCP_TOOLSET=workspace
       - MCP_WORKSPACE=/workspace
     volumes:
       - ${WORKSPACE_DIR:-../workspace}:/workspace:rw
@@ -261,19 +307,30 @@ services:
       retries: 3
 
   searxng:
-    # Local SearXNG metasearch on internal services_net
+    # Local SearXNG metasearch on dedicated search_net (needs outbound internet)
     profiles: ["search"]
     image: searxng/searxng@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
     container_name: open-webui-searxng
     restart: unless-stopped
     mem_limit: 384m
     pids_limit: 256
+    cap_drop:
+      - ALL
+    # Official searxng/searxng entrypoint drops root to the searxng user via su-exec.
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+      - /var/cache/searxng:size=64m,noexec,nosuid
     security_opt:
       - no-new-privileges:true
     expose:
       - "8080"
     networks:
-      - services_net
+      - search_net
     volumes:
       - ./searxng:/etc/searxng:rw
     healthcheck:
@@ -283,19 +340,24 @@ services:
       retries: 3
 
   docling:
-    # Docling Serve CPU for PDF/DOCX to Markdown extraction
+    # Docling Serve CPU for PDF/DOCX to Markdown extraction (internal rag_net)
     profiles: ["rag"]
     image: quay.io/docling-project/docling-serve-cpu@sha256:4613d3fbdf00c17d09fc875048df1f9ac3a103a5bcda3ad55463523c60f6f648
     container_name: open-webui-docling
     restart: unless-stopped
     mem_limit: 2048m
     pids_limit: 512
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,nosuid
     security_opt:
       - no-new-privileges:true
     expose:
       - "5001"
     networks:
-      - services_net
+      - rag_net
     environment:
       - OMP_NUM_THREADS=${DOCLING_THREADS:-4}
       - DOCLING_SERVE_ENABLE_UI=false
@@ -346,10 +408,19 @@ services:
 networks:
   edge_net:
     driver: bridge
-  services_net:
+  rag_net:
     driver: bridge
-  mcp_net:
+    internal: true
+  voice_net:
     driver: bridge
+    internal: true
+  search_net:
+    driver: bridge
+  mcp_web_net:
+    driver: bridge
+  mcp_workspace_net:
+    driver: bridge
+    internal: true
   jupyter_sandbox:
     driver: bridge
     internal: true

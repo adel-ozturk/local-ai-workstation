@@ -113,6 +113,7 @@ def sync_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         monkeypatch.setitem(sys.modules, name, mod)
 
     mod = load_project_module("sync_webui_config_test", "docker/sync_webui_config.py")
+    mod.SYNC_STATE_PATH = tmp_path / ".ai-stack-sync.json"
     db_path = tmp_path / "webui.db"
     _init_webui_db(db_path)
     return mod, store, upserts, db_path
@@ -213,7 +214,7 @@ def test_sync_vram_arbitrator_filter_loads_file_and_upserts(sync_env):
     fid, ftype, content, meta_raw, is_active, is_global, updated_at = rows[0]
     meta = json.loads(meta_raw)
     assert (fid, ftype, is_active, is_global, updated_at) == ("vram_arbitrator", "filter", 1, 1, 12345)
-    assert meta["manifest"]["version"] == "1.2.0"
+    assert meta["manifest"]["version"] == "1.3.0"
     assert "class Filter" in content
     assert "local-llama-key" not in content
 
@@ -221,13 +222,13 @@ def test_sync_vram_arbitrator_filter_loads_file_and_upserts(sync_env):
 def test_sync_fails_fast_without_required_secrets(sync_env, monkeypatch: pytest.MonkeyPatch):
     mod, _, _, _ = sync_env
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "valid-token")
+    monkeypatch.setenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "valid-token")
     with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
         asyncio.run(mod.sync())
 
     monkeypatch.setenv("OPENAI_API_KEY", "valid-llama-key")
-    monkeypatch.setenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "REPLACE_WITH_RANDOM_HEX")
-    with pytest.raises(RuntimeError, match="CODE_EXECUTION_JUPYTER_AUTH_TOKEN"):
+    monkeypatch.setenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "REPLACE_WITH_RANDOM_HEX")
+    with pytest.raises(RuntimeError, match="CODE_INTERPRETER_JUPYTER_AUTH_TOKEN"):
         asyncio.run(mod.sync())
 
 
@@ -241,7 +242,7 @@ def test_sync_reports_deferred_on_first_boot_without_admin(sync_env, monkeypatch
     conn.close()
 
     monkeypatch.setenv("OPENAI_API_KEY", "unit-test-llama-key")
-    monkeypatch.setenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "unit-test-jupyter-token")
+    monkeypatch.setenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "unit-test-jupyter-token")
     mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_api.json").parent
     orig_preset = mod._sync_model_preset
     orig_filter = mod._sync_vram_arbitrator_filter
@@ -256,7 +257,7 @@ def test_sync_reports_deferred_on_first_boot_without_admin(sync_env, monkeypatch
 def test_sync_enforces_rbac_preserves_mcp_and_loads_workflows(sync_env, monkeypatch: pytest.MonkeyPatch):
     mod, store, _, db_path = sync_env
     monkeypatch.setenv("OPENAI_API_KEY", "unit-test-llama-key")
-    monkeypatch.setenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", "unit-test-jupyter-token")
+    monkeypatch.setenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "unit-test-jupyter-token")
     mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_api.json").parent
 
     extra_mcp = {"info": {"id": "custom-ui-mcp", "name": "Custom"}, "url": "http://example.local/mcp"}
@@ -284,7 +285,11 @@ def test_sync_enforces_rbac_preserves_mcp_and_loads_workflows(sync_env, monkeypa
     assert store["user.permissions"]["features"]["code_interpreter"] is False
     assert store["user.permissions"]["features"]["notes"] is True
     assert store["openai.api_keys"] == ["unit-test-llama-key"]
-    assert store["code_execution.jupyter.auth_token"] == "unit-test-jupyter-token"
+    assert store["code_execution.engine"] == "pyodide"
+    assert store["code_execution.jupyter.url"] == ""
+    assert store["code_execution.jupyter.auth_token"] == ""
+    assert store["code_interpreter.engine"] == "jupyter"
+    assert store["code_interpreter.jupyter.auth_token"] == "unit-test-jupyter-token"
     assert store["audio.stt.model"] == "Systran/faster-whisper-base"
     assert store["web.loader.ssl_verification"] is True
     assert store["web.search.trust_env"] is False
@@ -297,8 +302,11 @@ def test_sync_enforces_rbac_preserves_mcp_and_loads_workflows(sync_env, monkeypa
     assert {"gemma4-voice:e4b", "qwen4-35b-a3b", "qwen4-35b-a3b-32k"}.issubset(synced_models)
 
     tool_conns = store["tool_server.connections"]
-    assert [t["info"]["id"] for t in tool_conns] == ["local-mcp-tools", "custom-ui-mcp"]
+    assert [t["info"]["id"] for t in tool_conns] == ["local-mcp-web", "local-mcp-workspace", "custom-ui-mcp"]
     assert tool_conns[0]["config"]["access_grants"] == []
+    assert tool_conns[1]["config"]["access_grants"] == []
+    assert store["chat.tool_permissions.enable"] is True
+    assert store["chat.tool_permissions.auto.enable"] is True
 
     img_conns = store["images.connections"]
     assert [c["id"] for c in img_conns] == ["comfyui-zimage", "comfyui-chroma", "comfyui-qwen-edit"]
@@ -331,7 +339,7 @@ def test_sync_core_only_mode_disables_optional_modules_and_preserves_custom_mcp(
     mod, store, _, db_path = sync_env
     monkeypatch.setenv("AI_STACK_MODULES", "core")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", raising=False)
     mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_api.json").parent
 
     # Seed an active vram_arbitrator filter and custom MCP to verify Day-2 deactivation.
@@ -387,7 +395,8 @@ def test_sync_8gb_media_subset_loads_gguf_and_chroma_only(sync_env, monkeypatch:
     monkeypatch.setenv("AI_STACK_MODULES", "core,media")
     monkeypatch.setenv("COMFYUI_PIPELINES", "z-image-gguf,chroma")
     mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_gguf_api.json").parent
-    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: None)
+    orig_filter = mod._sync_vram_arbitrator_filter
+    monkeypatch.setattr(mod, "_sync_vram_arbitrator_filter", lambda: orig_filter(db_path=str(db_path)))
 
     asyncio.run(mod.sync())
 
@@ -397,6 +406,11 @@ def test_sync_8gb_media_subset_loads_gguf_and_chroma_only(sync_env, monkeypatch:
     assert [c["id"] for c in store["images.connections"]] == ["comfyui-zimage-gguf", "comfyui-chroma"]
     assert store["image_generation.default_model"] == "comfyui-zimage-gguf:z-image-turbo-Q4_K_M.gguf"
     assert store["videos.connections"] == []
+    # WP8: media-only install still installs active vram_arbitrator filter
+    conn = sqlite3.connect(str(db_path))
+    row = conn.execute("SELECT is_active, is_global FROM function WHERE id='vram_arbitrator'").fetchone()
+    conn.close()
+    assert row == (1, 1)
 
 
 def test_sync_does_not_cripple_non_voice_chat_model_id(sync_env, monkeypatch: pytest.MonkeyPatch):
@@ -423,3 +437,115 @@ def test_sync_defaults_tts_voice_for_single_custom_language(sync_env, monkeypatc
 
     asyncio.run(mod.sync())
     assert store["audio.tts.voice"] == "siwis"
+
+
+def test_sync_wp6_respects_user_edits_providers_grants_and_locked_keys(sync_env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys):
+    mod, store, _, db_path = sync_env
+    mod.WORKFLOWS_DIR = resolve_repo_path("comfyui/workflows/openwebui_z_image_turbo_api.json").parent
+    orig_preset = mod._sync_model_preset
+    orig_filter = mod._sync_vram_arbitrator_filter
+    orig_deact = mod._deactivate_vram_arbitrator_filter
+    monkeypatch.setattr(mod, "_sync_model_preset", lambda **kw: orig_preset(**{**kw, "db_path": str(db_path)}))
+    monkeypatch.setattr(mod, "_sync_vram_arbitrator_filter", lambda: orig_filter(db_path=str(db_path)))
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: orig_deact(db_path=str(db_path)))
+
+    # First run on an existing v1.4.1 DB (no state file yet) with a user-added OpenAI provider
+    store["openai.api_base_urls"] = ["https://api.example.com/v1"]
+    store["openai.api_keys"] = ["sk-user-secret"]
+    store["openai.api_configs"] = {"0": {"enable": True, "tags": [{"name": "custom"}]}}
+    monkeypatch.setenv("AI_STACK_MODULES", "core,rag,heavy-llm,sandbox")
+    monkeypatch.setenv("OPENAI_API_KEY", "stack-llama-key")
+    monkeypatch.setenv("CODE_INTERPRETER_JUPYTER_AUTH_TOKEN", "stack-jup-token")
+
+    asyncio.run(mod.sync())
+    assert store["openai.enable"] is True
+    assert store["openai.api_base_urls"] == ["http://host.docker.internal:8085/v1", "https://api.example.com/v1"]
+    assert store["openai.api_keys"] == ["stack-llama-key", "sk-user-secret"]
+    assert store["openai.api_configs"]["1"]["tags"] == [{"name": "custom"}]
+
+    # State file must NEVER contain plaintext secrets
+    state_raw = mod.SYNC_STATE_PATH.read_text(encoding="utf-8")
+    assert "stack-llama-key" not in state_raw
+    assert "stack-jup-token" not in state_raw
+    assert "sk-user-secret" not in state_raw
+
+    # User edits rag.top_k, removes public grant on qwen4-35b-a3b, and tries to weaken security-locked keys
+    store["rag.top_k"] = 42
+    store["ui.enable_signup"] = True
+    store["code_execution.engine"] = "jupyter"
+    store["web.loader.ssl_verification"] = False
+    store["chat.tool_permissions.enable"] = False
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("DELETE FROM access_grant WHERE resource_id='qwen4-35b-a3b'")
+    conn.commit()
+    conn.close()
+
+    # Turn heavy-llm OFF -> user OpenAI provider survives and openai.enable stays True
+    monkeypatch.setenv("AI_STACK_MODULES", "core,rag,sandbox")
+    asyncio.run(mod.sync())
+    out = capsys.readouterr().out
+    assert "[KEEP] rag.top_k" in out
+    assert store["rag.top_k"] == 42
+    assert store["ui.enable_signup"] is False
+    assert store["code_execution.engine"] == "pyodide"
+    assert store["web.loader.ssl_verification"] is True
+    assert store["chat.tool_permissions.enable"] is True
+    assert store["openai.enable"] is True
+    assert store["openai.api_base_urls"] == ["https://api.example.com/v1"]
+    assert store["openai.api_configs"]["0"]["tags"] == [{"name": "custom"}]
+
+    # Turn heavy-llm back ON -> user provider still survives, removed public grant stays removed
+    monkeypatch.setenv("AI_STACK_MODULES", "core,rag,heavy-llm,sandbox")
+    asyncio.run(mod.sync())
+    assert set(store["openai.api_base_urls"]) == {"http://host.docker.internal:8085/v1", "https://api.example.com/v1"}
+    conn = sqlite3.connect(str(db_path))
+    grant_cnt = conn.execute("SELECT COUNT(*) FROM access_grant WHERE resource_id='qwen4-35b-a3b'").fetchone()[0]
+    conn.close()
+    assert grant_cnt == 0
+
+    # --reset-managed restores rag.top_k and public grant
+    asyncio.run(mod.sync(reset_managed=True))
+    assert store["rag.top_k"] == 20
+    conn = sqlite3.connect(str(db_path))
+    grant_cnt_reset = conn.execute("SELECT COUNT(*) FROM access_grant WHERE resource_id='qwen4-35b-a3b'").fetchone()[0]
+    conn.close()
+    assert grant_cnt_reset == 1
+
+
+def test_sync_wp9_low_ram_disables_reranker_and_respects_env(sync_env, monkeypatch: pytest.MonkeyPatch):
+    mod, store, _, _ = sync_env
+    monkeypatch.setenv("AI_STACK_MODULES", "core,rag")
+    monkeypatch.setenv("LOW_RAM_MODE", "true")
+    monkeypatch.setenv("RAG_RERANKING_MODEL", "")
+    monkeypatch.setenv("ENABLE_RAG_HYBRID_SEARCH", "False")
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: None)
+
+    asyncio.run(mod.sync())
+    assert store["rag.reranking_model"] == ""
+    assert store["rag.enable_hybrid_search"] is False
+    assert store["rag.enable_hybrid_search_enriched_texts"] is False
+
+
+def test_sync_step20_exposes_chat_models_publicly_on_create_only(sync_env, monkeypatch: pytest.MonkeyPatch):
+    mod, _, _, db_path = sync_env
+    monkeypatch.setenv("AI_STACK_MODULES", "core")
+    monkeypatch.setenv("CHAT_MODELS", "gemma4:12b,qwen3.5:9b")
+    monkeypatch.setattr(mod, "_deactivate_vram_arbitrator_filter", lambda: None)
+    orig_preset = mod._sync_model_preset
+    monkeypatch.setattr(mod, "_sync_model_preset", lambda **kw: orig_preset(**{**kw, "db_path": str(db_path)}))
+
+    asyncio.run(mod.sync())
+    conn = sqlite3.connect(str(db_path))
+    ids = {r[0] for r in conn.execute("SELECT id FROM model").fetchall()}
+    grants = {r[0] for r in conn.execute("SELECT resource_id FROM access_grant WHERE principal_id='*'").fetchall()}
+    conn.execute("DELETE FROM access_grant WHERE resource_id='gemma4:12b'")
+    conn.commit()
+    conn.close()
+    assert {"gemma4:12b", "qwen3.5:9b"}.issubset(ids)
+    assert {"gemma4:12b", "qwen3.5:9b"}.issubset(grants)
+
+    asyncio.run(mod.sync())
+    conn = sqlite3.connect(str(db_path))
+    cnt = conn.execute("SELECT COUNT(*) FROM access_grant WHERE resource_id='gemma4:12b'").fetchone()[0]
+    conn.close()
+    assert cnt == 0

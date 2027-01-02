@@ -136,50 +136,28 @@ foreach ($pkg in $missing) {
     Update-SessionPath
 }
 
-# Configure Ollama User env vars while preserving any existing OLLAMA_MODELS or default %USERPROFILE%\.ollama\models
-$existingModelsEnv = [Environment]::GetEnvironmentVariable("OLLAMA_MODELS", "User")
-$defaultUserOllamaModels = Join-Path $env:USERPROFILE ".ollama\models"
-$defaultManifestsDir = Join-Path $defaultUserOllamaModels "manifests"
-$hasDefaultModels = (Test-Path -LiteralPath $defaultManifestsDir) -and (@(Get-ChildItem -LiteralPath $defaultManifestsDir -Recurse -File -ErrorAction SilentlyContinue).Count -gt 0)
-
-$targetModelsDir = if (-not $ForceMoveOllamaModels -and -not [string]::IsNullOrWhiteSpace($existingModelsEnv) -and (Test-Path -LiteralPath $existingModelsEnv)) {
-    $existingModelsEnv
-} elseif (-not $ForceMoveOllamaModels -and $hasDefaultModels) {
-    Write-Host "[INFO] Preserving existing Ollama models in $defaultUserOllamaModels (pass -ForceMoveOllamaModels to relocate)." -ForegroundColor DarkCyan
-    $defaultUserOllamaModels
-} else {
-    Join-Path $RootDir "ollama\models"
-}
-
-$ollamaVars = @{
-    OLLAMA_HOST              = "0.0.0.0:11434"
-    OLLAMA_MODELS            = $targetModelsDir
-    OLLAMA_FLASH_ATTENTION   = "1"
-    OLLAMA_KV_CACHE_TYPE     = "q8_0"
-    OLLAMA_GPU_OVERHEAD      = "268435456"
-    OLLAMA_CONTEXT_LENGTH    = "$OllamaContextLength"
-    OLLAMA_MAX_LOADED_MODELS = "$OllamaMaxLoadedModels"
-    OLLAMA_NUM_PARALLEL      = "1"
-    OLLAMA_KEEP_ALIVE        = "15m"
-    OLLAMA_NOHISTORY         = "1"
-}
-
 if ($DryRun) {
-    Write-Host "[DRY-RUN] Would set OLLAMA_* User env vars (OLLAMA_MODELS=$targetModelsDir, CTX=$OllamaContextLength, MAX_LOADED=$OllamaMaxLoadedModels)" -ForegroundColor DarkCyan
+    Write-Host "[DRY-RUN] Prerequisites check complete (OLLAMA_HOST is not modified during prerequisite installation)." -ForegroundColor DarkCyan
     exit 0
 }
 
-foreach ($k in $ollamaVars.Keys) {
-    [Environment]::SetEnvironmentVariable($k, $ollamaVars[$k], "User")
+# Record installed Ollama and Docker versions (never touch OLLAMA_HOST before firewall rules exist)
+$installedVersions = @{}
+if (Get-Command ollama -ErrorAction SilentlyContinue) {
+    $olVer = ((& ollama --version 2>&1) | Select-Object -First 1) -as [string]
+    if ($olVer) {
+        $olVerClean = ($olVer -replace "`0", "").Trim()
+        $installedVersions["ollama"] = $olVerClean
+        if ($olVerClean -notmatch '0\.40\.26') {
+            Write-Host "[WARN] Installed Ollama version ('$olVerClean') differs from tested version 0.40.26." -ForegroundColor Yellow
+        }
+    }
 }
-Write-Host "[OK] Configured OLLAMA_* User env vars (OLLAMA_MODELS=$targetModelsDir)" -ForegroundColor Green
-
-# Restart Ollama so the running daemon picks up OLLAMA_HOST=0.0.0.0:11434 and OLLAMA_MODELS immediately
-$ollamaUp = Start-OllamaHost -ExtraEnv $ollamaVars -TimeoutSeconds 30 -Restart
-if ($ollamaUp) {
-    Write-Host "[OK] Ollama restarted with updated env (0.0.0.0:11434, models=$targetModelsDir)" -ForegroundColor Green
-} else {
-    Write-Host "[WARN] Ollama did not respond on 127.0.0.1:11434 within 30s; Start-AI-Stack.ps1 will retry." -ForegroundColor Yellow
+if (Get-Command docker -ErrorAction SilentlyContinue) {
+    $dkVer = ((& docker --version 2>&1) | Select-Object -First 1) -as [string]
+    if ($dkVer) {
+        $installedVersions["docker"] = ($dkVer -replace "`0", "").Trim()
+    }
 }
 
 # Check if Docker Desktop needs first-run ToS acceptance or a reboot
@@ -190,11 +168,18 @@ try {
 } catch {}
 
 if (-not $dockerReady) {
-    Set-InstallState -RootDir $RootDir -Stage "awaiting_docker_ready" -Data @{ tier = $Tier; installed_now = $installedDockerNow }
+    Set-InstallState -RootDir $RootDir -Stage "awaiting_docker_ready" -Data @{
+        tier               = $Tier
+        installed_now      = $installedDockerNow
+        installed_versions = $installedVersions
+    }
     Write-Host "[ACTION REQUIRED] Docker Desktop is not ready yet. Reboot Windows if prompted, open Docker Desktop once to accept its license and start the Linux engine, then resume installation." -ForegroundColor Yellow
     exit 0
 }
 
-Set-InstallState -RootDir $RootDir -Stage "prereqs_ready" -Data @{ tier = $Tier }
+Set-InstallState -RootDir $RootDir -Stage "prereqs_ready" -Data @{
+    tier               = $Tier
+    installed_versions = $installedVersions
+}
 Write-Host "[OK] Prerequisites ready." -ForegroundColor Green
 exit 0

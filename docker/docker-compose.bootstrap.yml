@@ -1,0 +1,17 @@
+# Online bootstrap overlay: attaches internal-only model services (speaches, docling)
+# to a temporary outbound network solely during 'Start-AI-Stack.ps1 -BootstrapOnline'.
+# Normal starts omit this file so those containers are recreated without outbound access.
+services:
+  speaches:
+    networks:
+      - voice_net
+      - bootstrap_net
+
+  docling:
+    networks:
+      - rag_net
+      - bootstrap_net
+
+networks:
+  bootstrap_net:
+    driver: bridge

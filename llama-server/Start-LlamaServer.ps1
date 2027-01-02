@@ -1,7 +1,9 @@
 param(
     [switch]$Silent,
     [int]$Port = 8085,
-    [string]$ApiKey = ""
+    [string]$ApiKey = "",
+    [string]$BindAddress = "",
+    [switch]$AcceptUnprotectedBackends
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,8 +51,21 @@ if (Test-LlamaReady $Port) {
     return
 }
 
+if ([string]::IsNullOrWhiteSpace($BindAddress)) {
+    if (Get-Command Get-StoredBackendBind -ErrorAction SilentlyContinue) {
+        $BindAddress = Get-StoredBackendBind -RootDir $rootDir
+    } else {
+        $BindAddress = "127.0.0.1"
+    }
+}
+if ($BindAddress -eq "0.0.0.0" -and (-not $AcceptUnprotectedBackends)) {
+    if ((Get-Command Test-BackendFirewallRules -ErrorAction SilentlyContinue) -and (-not (Test-BackendFirewallRules))) {
+        throw "Refusing to bind llama-server to 0.0.0.0 without AI-Stack:* Windows Firewall block rules for ports 11434, 8188, and 8085. Run scripts\harden_firewall.ps1 as Administrator first (or pass -AcceptUnprotectedBackends)."
+    }
+}
+
 # Pass API key via LLAMA_API_KEY environment variable so it never appears in process command lines.
-$argString = "--models-preset `"$presetIni`" --models-max 1 --host 0.0.0.0 --port $Port"
+$argString = "--models-preset `"$presetIni`" --models-max 1 --host $BindAddress --port $Port"
 
 $launchBlock = {
     Start-Process -FilePath $exePath `

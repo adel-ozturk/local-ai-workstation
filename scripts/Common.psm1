@@ -8,10 +8,7 @@ function Resolve-AiStackRoot {
     if (-not [string]::IsNullOrWhiteSpace($ExplicitRoot)) {
         return $ExplicitRoot
     }
-    if (
-        (Test-Path (Join-Path $ScriptDir "open-webui\docker-compose.yml")) -or
-        (Test-Path (Join-Path $ScriptDir "docker\docker-compose.yml"))
-    ) {
+    if (Test-Path (Join-Path $ScriptDir "docker\docker-compose.yml")) {
         return $ScriptDir
     }
     return (Split-Path -Parent $ScriptDir)
@@ -22,11 +19,7 @@ function Resolve-AiStackPaths {
         [Parameter(Mandatory = $true)]
         [string]$RootDir
     )
-    $dockerDir = if (Test-Path (Join-Path $RootDir "open-webui\docker-compose.yml")) {
-        Join-Path $RootDir "open-webui"
-    } else {
-        Join-Path $RootDir "docker"
-    }
+    $dockerDir = Join-Path $RootDir "docker"
     $comfyDir = if (Test-Path (Join-Path $RootDir "ComfyUI\main.py")) {
         Join-Path $RootDir "ComfyUI"
     } elseif (Test-Path (Join-Path $RootDir "ComfyUI-app\main.py")) {
@@ -178,13 +171,17 @@ function Get-ComposeFileArgs {
         [Parameter(Mandatory = $true)]
         [string[]]$Modules,
 
-        [bool]$LowRamMode = $false
+        [bool]$LowRamMode = $false,
+
+        [bool]$ForceLocalhost = $false,
+
+        [bool]$BootstrapOnline = $false
     )
     $argsList = New-Object System.Collections.Generic.List[string]
     $argsList.Add("-f")
     $argsList.Add("docker-compose.yml")
 
-    if ($Modules -notcontains "lan-https") {
+    if ($ForceLocalhost -or ($Modules -notcontains "lan-https")) {
         $localFile = Join-Path $DockerDir "docker-compose.localhost.yml"
         if (Test-Path -LiteralPath $localFile) {
             $argsList.Add("-f")
@@ -198,7 +195,99 @@ function Get-ComposeFileArgs {
             $argsList.Add("docker-compose.lowram.yml")
         }
     }
+    if ($BootstrapOnline) {
+        $bootFile = Join-Path $DockerDir "docker-compose.bootstrap.yml"
+        if (Test-Path -LiteralPath $bootFile) {
+            $argsList.Add("-f")
+            $argsList.Add("docker-compose.bootstrap.yml")
+        }
+    }
     return $argsList.ToArray()
+}
+
+function Test-AdminExists {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DockerDir,
+
+        [string]$DbPath = "",
+
+        [scriptblock]$QueryScriptBlock = $null
+    )
+    $resolvedDb = if (-not [string]::IsNullOrWhiteSpace($DbPath)) { $DbPath } else { Join-Path $DockerDir "data\webui.db" }
+    if (-not (Test-Path -LiteralPath $resolvedDb)) {
+        return $false
+    }
+    if ($null -ne $QueryScriptBlock) {
+        try {
+            return ([int](& $QueryScriptBlock $resolvedDb) -ge 1)
+        } catch {
+            return $false
+        }
+    }
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        return $false
+    }
+    $dataDir = Split-Path -Parent $resolvedDb
+    $dbLeaf = Split-Path -Leaf $resolvedDb
+    $image = "ghcr.io/open-webui/open-webui@sha256:e395a16445712837b23b3ac3a23b9c02040a06b0db9fb6a5b95e68893ee5ee6c"
+    $pyCode = "import sqlite3; c=sqlite3.connect('file:/db/$dbLeaf?mode=ro', uri=True); print(c.execute(""SELECT COUNT(*) FROM user WHERE role='admin'"").fetchone()[0])"
+    try {
+        $out = & docker run --rm --network none -v "${dataDir}:/db:ro" $image python3 -c $pyCode 2>$null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $count = 0
+        if ([int]::TryParse((($out -join "").Trim()), [ref]$count)) {
+            return ($count -ge 1)
+        }
+    } catch {}
+    return $false
+}
+
+function Resolve-EffectiveComposePlan {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DockerDir,
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$Modules,
+
+        [string]$WebUiPort = "3000",
+
+        [bool]$AdminExists = $false,
+
+        [bool]$LowRamMode = $false,
+
+        [bool]$BootstrapOnline = $false
+    )
+    $lanRequested = ($Modules -contains "lan-https")
+    $activeProfiles = @(Get-ComposeProfilesFromModules -Modules $Modules)
+    $effectiveLanHttps = $lanRequested
+    $forceLocalhost = (-not $lanRequested)
+    $corsOverride = $null
+    $notice = ""
+
+    if ($lanRequested -and (-not $AdminExists)) {
+        $effectiveLanHttps = $false
+        $forceLocalhost = $true
+        $activeProfiles = @($activeProfiles | Where-Object { $_ -ne "lan-https" })
+        $corsOverride = "http://localhost:${WebUiPort};http://127.0.0.1:${WebUiPort}"
+        $notice = "LAN access stays off until you create the admin account at http://localhost:$WebUiPort"
+    }
+
+    $composeFileArgs = @(Get-ComposeFileArgs `
+        -DockerDir $DockerDir `
+        -Modules $Modules `
+        -LowRamMode $LowRamMode `
+        -ForceLocalhost $forceLocalhost `
+        -BootstrapOnline $BootstrapOnline)
+
+    return @{
+        EffectiveLanHttps = $effectiveLanHttps
+        ActiveProfiles    = $activeProfiles
+        ComposeFileArgs   = $composeFileArgs
+        CorsOverride      = $corsOverride
+        Notice            = $notice
+    }
 }
 
 function Write-Utf8NoBomLf {
@@ -359,8 +448,255 @@ function Get-BlockedModuleNames {
     return @($BlockedObj.PSObject.Properties.Name)
 }
 
+function Get-StoredBackendBind {
+    param(
+        [string]$RootDir = ""
+    )
+    if (-not [string]::IsNullOrWhiteSpace($RootDir)) {
+        $cfgPath = Join-Path $RootDir "stack.config.json"
+        if (Test-Path -LiteralPath $cfgPath) {
+            try {
+                $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($cfg.PSObject.Properties["backend_bind"] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.backend_bind)) {
+                    $val = ([string]$cfg.backend_bind).Trim()
+                    if ($val -in @("127.0.0.1", "0.0.0.0")) {
+                        return $val
+                    }
+                }
+            } catch {}
+        }
+    }
+    return "127.0.0.1"
+}
+
+function Set-ComfyListenFlag {
+    param(
+        [string]$Flags = "",
+        [string]$BindAddress = "127.0.0.1"
+    )
+    $trimmed = if ($null -eq $Flags) { "" } else { $Flags.Trim() }
+    if ($trimmed -match '(?i)(?:^|\s)--listen\s+\S+') {
+        return ([regex]::Replace($trimmed, '(?i)(^|\s)--listen\s+\S+', "`$1--listen $BindAddress")).Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        return "--listen $BindAddress"
+    }
+    return "--listen $BindAddress $trimmed"
+}
+
+function Test-DockerLoopbackReachable {
+    param(
+        [string]$CaddyImage = "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
+        [scriptblock]$ProbeScriptBlock = $null
+    )
+    if ($null -ne $ProbeScriptBlock) {
+        return [bool](& $ProbeScriptBlock)
+    }
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        return $false
+    }
+    $listener = $null
+    $rs = $null
+    $ps = $null
+    try {
+        $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $port = $listener.LocalEndpoint.Port
+
+        $rs = [runspacefactory]::CreateRunspace()
+        $rs.Open()
+        $ps = [powershell]::Create()
+        $ps.Runspace = $rs
+        [void]$ps.AddScript({
+            param($tcpListener)
+            try {
+                $deadline = [DateTime]::UtcNow.AddSeconds(6)
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    if ($tcpListener.Pending()) {
+                        $client = $tcpListener.AcceptTcpClient()
+                        try {
+                            $stream = $client.GetStream()
+                            $buf = New-Object byte[] 1024
+                            if ($stream.DataAvailable) { [void]$stream.Read($buf, 0, $buf.Length) }
+                            $resp = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 2`r`nConnection: close`r`n`r`nOK")
+                            $stream.Write($resp, 0, $resp.Length)
+                            $stream.Flush()
+                        } finally {
+                            $client.Close()
+                        }
+                        break
+                    }
+                    Start-Sleep -Milliseconds 50
+                }
+            } catch {}
+        }).AddArgument($listener)
+        $async = $ps.BeginInvoke()
+
+        $out = & docker run --rm --add-host=host.docker.internal:host-gateway $CaddyImage wget -qO- -T 3 "http://host.docker.internal:$port" 2>$null
+        $ok = ($LASTEXITCODE -eq 0) -and (($out -join "").Trim() -eq "OK")
+        try { $ps.EndInvoke($async) | Out-Null } catch {}
+        return $ok
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $listener) { try { $listener.Stop() } catch {} }
+        if ($null -ne $ps) { try { $ps.Dispose() } catch {} }
+        if ($null -ne $rs) { try { $rs.Close(); $rs.Dispose() } catch {} }
+    }
+}
+
+function Get-BackendBindAddress {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RootDir,
+
+        [switch]$SkipFirewall,
+
+        [switch]$AcceptUnprotectedBackends,
+
+        [scriptblock]$ProbeScriptBlock = $null,
+
+        [scriptblock]$CheckRulesScriptBlock = $null
+    )
+    $loopbackOk = Test-DockerLoopbackReachable -ProbeScriptBlock $ProbeScriptBlock
+    $bind = "127.0.0.1"
+    if ($loopbackOk) {
+        $bind = "127.0.0.1"
+    } elseif ($SkipFirewall -and (-not $AcceptUnprotectedBackends)) {
+        Write-Host "[WARN] Docker loopback probe failed, but -SkipFirewall is set without -AcceptUnprotectedBackends; keeping backend_bind=127.0.0.1." -ForegroundColor Yellow
+        $bind = "127.0.0.1"
+    } else {
+        if (-not $AcceptUnprotectedBackends) {
+            $fwOk = Test-BackendFirewallRules -CheckRulesScriptBlock $CheckRulesScriptBlock
+            if (-not $fwOk) {
+                throw "Refusing to bind backends (Ollama 11434, ComfyUI 8188, llama-server 8085) to 0.0.0.0 because AI-Stack:* Windows Firewall block rules for ports 11434, 8188, and 8085 are not present. Run scripts\harden_firewall.ps1 as Administrator first (or pass -AcceptUnprotectedBackends to override)."
+            }
+        }
+        $bind = "0.0.0.0"
+    }
+
+    $cfgPath = Join-Path $RootDir "stack.config.json"
+    if (Test-Path -LiteralPath $cfgPath) {
+        try {
+            $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $cfg | Add-Member -NotePropertyName "backend_bind" -NotePropertyValue $bind -Force
+            if ($cfg.PSObject.Properties["comfyui_flags"] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.comfyui_flags)) {
+                $cfg.comfyui_flags = Set-ComfyListenFlag -Flags ([string]$cfg.comfyui_flags) -BindAddress $bind
+            }
+            Write-Utf8NoBomLf -Path $cfgPath -Content (($cfg | ConvertTo-Json -Depth 6) + "`n")
+        } catch {}
+    }
+    $paths = Resolve-AiStackPaths -RootDir $RootDir
+    if (Test-Path -LiteralPath $paths.EnvFile) {
+        try {
+            $rawEnv = Get-Content -LiteralPath $paths.EnvFile -Raw -Encoding UTF8
+            if ($rawEnv -match '(?m)^COMFYUI_FLAGS=(.+)$') {
+                $updatedFlags = Set-ComfyListenFlag -Flags $Matches[1].Trim() -BindAddress $bind
+                $rawEnv = [regex]::Replace($rawEnv, '(?m)^COMFYUI_FLAGS=.*$', "COMFYUI_FLAGS=$updatedFlags")
+                Write-Utf8NoBomLf -Path $paths.EnvFile -Content $rawEnv
+            }
+        } catch {}
+    }
+    return $bind
+}
+
+function Set-OllamaHostConfig {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RootDir,
+
+        [string]$BindAddress = "",
+
+        [int]$OllamaContextLength = 16384,
+
+        [int]$OllamaMaxLoadedModels = 2,
+
+        [switch]$ForceMoveOllamaModels,
+
+        [switch]$DryRun,
+
+        [switch]$SkipRestart,
+
+        [scriptblock]$EnvSetterScriptBlock = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($BindAddress)) {
+        $BindAddress = Get-StoredBackendBind -RootDir $RootDir
+    }
+    $existingModelsEnv = [Environment]::GetEnvironmentVariable("OLLAMA_MODELS", "User")
+    $defaultUserOllamaModels = Join-Path $env:USERPROFILE ".ollama\models"
+    $defaultManifestsDir = Join-Path $defaultUserOllamaModels "manifests"
+    $hasDefaultModels = (Test-Path -LiteralPath $defaultManifestsDir) -and (@(Get-ChildItem -LiteralPath $defaultManifestsDir -Recurse -File -ErrorAction SilentlyContinue).Count -gt 0)
+
+    $targetModelsDir = if (-not $ForceMoveOllamaModels -and -not [string]::IsNullOrWhiteSpace($existingModelsEnv) -and (Test-Path -LiteralPath $existingModelsEnv)) {
+        $existingModelsEnv
+    } elseif (-not $ForceMoveOllamaModels -and $hasDefaultModels) {
+        Write-Host "[INFO] Preserving existing Ollama models in $defaultUserOllamaModels (pass -ForceMoveOllamaModels to relocate)." -ForegroundColor DarkCyan
+        $defaultUserOllamaModels
+    } else {
+        Join-Path $RootDir "ollama\models"
+    }
+
+    $ollamaVars = [ordered]@{
+        OLLAMA_HOST              = "${BindAddress}:11434"
+        OLLAMA_MODELS            = $targetModelsDir
+        OLLAMA_FLASH_ATTENTION   = "1"
+        OLLAMA_KV_CACHE_TYPE     = "q8_0"
+        OLLAMA_GPU_OVERHEAD      = "268435456"
+        OLLAMA_CONTEXT_LENGTH    = "$OllamaContextLength"
+        OLLAMA_MAX_LOADED_MODELS = "$OllamaMaxLoadedModels"
+        OLLAMA_NUM_PARALLEL      = "1"
+        OLLAMA_KEEP_ALIVE        = "15m"
+        OLLAMA_NOHISTORY         = "1"
+    }
+
+    if ($DryRun) {
+        Write-Host "[DRY-RUN] Would set OLLAMA_* User env vars (OLLAMA_HOST=${BindAddress}:11434, OLLAMA_MODELS=$targetModelsDir, CTX=$OllamaContextLength, MAX_LOADED=$OllamaMaxLoadedModels)" -ForegroundColor DarkCyan
+        return $ollamaVars
+    }
+
+    # Back up original OLLAMA_* User env vars once before the first change (for clean restore on uninstall)
+    $backupPath = Join-Path $RootDir "state\ollama-env-backup.json"
+    if (-not (Test-Path -LiteralPath $backupPath)) {
+        $origMap = [ordered]@{}
+        foreach ($k in $ollamaVars.Keys) {
+            $curVal = [Environment]::GetEnvironmentVariable($k, "User")
+            $origMap[$k] = [ordered]@{
+                was_set = ($null -ne $curVal)
+                value   = $curVal
+            }
+        }
+        $backupObj = [ordered]@{
+            schema_version = 1
+            created_at     = (Get-Date -Format "o")
+            vars           = $origMap
+        }
+        Write-Utf8NoBomLf -Path $backupPath -Content (($backupObj | ConvertTo-Json -Depth 5) + "`n")
+    }
+
+    foreach ($k in $ollamaVars.Keys) {
+        if ($null -ne $EnvSetterScriptBlock) {
+            & $EnvSetterScriptBlock $k $ollamaVars[$k]
+        } else {
+            [Environment]::SetEnvironmentVariable($k, $ollamaVars[$k], "User")
+        }
+    }
+    Write-Host "[OK] Configured OLLAMA_* User env vars (OLLAMA_HOST=${BindAddress}:11434, OLLAMA_MODELS=$targetModelsDir)" -ForegroundColor Green
+
+    if (-not $SkipRestart) {
+        $ollamaUp = Start-OllamaHost -RootDir $RootDir -BindAddress $BindAddress -ExtraEnv $ollamaVars -TimeoutSeconds 30 -Restart
+        if ($ollamaUp) {
+            Write-Host "[OK] Ollama restarted with updated env (${BindAddress}:11434, models=$targetModelsDir)" -ForegroundColor Green
+        } else {
+            Write-Host "[WARN] Ollama did not respond on 127.0.0.1:11434 within 30s; Start-AI-Stack.ps1 will retry." -ForegroundColor Yellow
+        }
+    }
+    return $ollamaVars
+}
+
 function Start-OllamaHost {
     param(
+        [string]$RootDir = "",
+        [string]$BindAddress = "",
         [hashtable]$ExtraEnv = @{},
         [int]$TimeoutSeconds = 30,
         [switch]$Restart
@@ -387,7 +723,8 @@ function Start-OllamaHost {
         }
     }
     if (-not $launchEnv.ContainsKey("OLLAMA_HOST") -or [string]::IsNullOrWhiteSpace($launchEnv["OLLAMA_HOST"])) {
-        $launchEnv["OLLAMA_HOST"] = "0.0.0.0:11434"
+        $resolvedBind = if (-not [string]::IsNullOrWhiteSpace($BindAddress)) { $BindAddress } else { Get-StoredBackendBind -RootDir $RootDir }
+        $launchEnv["OLLAMA_HOST"] = "${resolvedBind}:11434"
     }
     $ollamaApp = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
         Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama app.exe"
@@ -460,4 +797,129 @@ function Stop-ComfyUiProcess {
     return @($pids)
 }
 
-Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess
+function Get-MemoryBudget {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Modules,
+
+        [int]$WslMemoryGb = 8,
+
+        [int]$SwapGb = 4,
+
+        [bool]$LowRamMode = $false
+    )
+    $caps = [ordered]@{
+        "open-webui" = $(if ($LowRamMode) { 1536 } else { 2816 })
+    }
+    if ($Modules -contains "rag") {
+        $caps["docling"] = $(if ($LowRamMode) { 1280 } else { 2048 })
+    }
+    if ($Modules -contains "search") {
+        $caps["searxng"] = 384
+    }
+    if ($Modules -contains "voice") {
+        $caps["speaches"] = $(if ($LowRamMode) { 768 } else { 1536 })
+        $caps["tts-router"] = $(if ($LowRamMode) { 512 } else { 896 })
+    }
+    if ($Modules -contains "sandbox") {
+        $caps["jupyter"] = $(if ($LowRamMode) { 512 } else { 1024 })
+        $caps["mcp-web"] = 192
+        $caps["mcp-workspace"] = 192
+    }
+    if ($Modules -contains "lan-https") {
+        $caps["caddy"] = 192
+    }
+
+    $sumMiB = 0
+    foreach ($v in $caps.Values) { $sumMiB += [int]$v }
+    $vmMiB = [math]::Max(1, $WslMemoryGb) * 1024
+    $swapMiB = [math]::Max(0, $SwapGb) * 1024
+    $vmPlusSwapMiB = $vmMiB + $swapMiB
+    $exceedsVm = ($sumMiB -gt $vmMiB)
+    $exceedsVmPlusSwap = ($sumMiB -gt $vmPlusSwapMiB)
+    $status = if ($exceedsVmPlusSwap) { "block" } elseif ($exceedsVm) { "warn" } else { "ok" }
+    $sumGiB = [math]::Round($sumMiB / 1024.0, 2)
+    $msg = "Sum of per-container memory limits: ${sumMiB} MiB (${sumGiB} GiB) vs WSL2 VM ${WslMemoryGb} GB + ${SwapGb} GB swap ($status)"
+
+    return [ordered]@{
+        enabled_containers   = $caps
+        sum_limits_mib       = $sumMiB
+        sum_limits_gib       = $sumGiB
+        wsl_memory_mib       = $vmMiB
+        wsl_swap_mib         = $swapMiB
+        exceeds_vm           = $exceedsVm
+        exceeds_vm_plus_swap = $exceedsVmPlusSwap
+        status               = $status
+        message              = $msg
+    }
+}
+
+function Get-ExpectedStackContainers {
+    param(
+        [string[]]$Modules = @("core", "rag", "search", "heavy-llm", "voice", "media", "sandbox", "lan-https"),
+        [switch]$IncludeLegacy
+    )
+    $list = New-Object System.Collections.Generic.List[string]
+    $list.Add("open-webui")
+    if ($Modules -contains "rag") { $list.Add("open-webui-docling") }
+    if ($Modules -contains "search") { $list.Add("open-webui-searxng") }
+    if ($Modules -contains "voice") {
+        $list.Add("open-webui-speaches")
+        $list.Add("open-webui-tts-router")
+    }
+    if ($Modules -contains "sandbox") {
+        $list.Add("open-webui-jupyter")
+        $list.Add("open-webui-mcp-web")
+        $list.Add("open-webui-mcp-workspace")
+        if ($IncludeLegacy) { $list.Add("open-webui-mcp-tools") }
+    }
+    if ($Modules -contains "lan-https") { $list.Add("open-webui-caddy") }
+    return $list.ToArray()
+}
+
+function Test-LanNetworkDrift {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ExistingConfigPath,
+
+        [Parameter(Mandatory = $true)]
+        [object]$Probe,
+
+        [string[]]$Modules = @(),
+
+        [switch]$LanMode,
+
+        [string]$LanIp = "",
+
+        [string]$LanSubnet = "",
+
+        [switch]$RefreshFromProbe
+    )
+    if (-not (Test-Path -LiteralPath $ExistingConfigPath)) {
+        return @{ Drifted = $false; Message = "" }
+    }
+    try {
+        $prevLanCfg = Get-Content -LiteralPath $ExistingConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $prevLanOn = ($prevLanCfg.PSObject.Properties["lan_enabled"] -and [bool]$prevLanCfg.lan_enabled) -or ($Modules -contains "lan-https") -or $LanMode
+        if ($prevLanOn -and $Probe -and $Probe.network -and (-not $RefreshFromProbe) -and [string]::IsNullOrWhiteSpace($LanIp) -and [string]::IsNullOrWhiteSpace($LanSubnet)) {
+            $probedIp = if ($Probe.network.ip) { [string]$Probe.network.ip } else { "" }
+            $probedSub = if ($Probe.network.subnet_cidr) { [string]$Probe.network.subnet_cidr } else { "" }
+            $storedIp = if ($prevLanCfg.PSObject.Properties["lan_ip"] -and $prevLanCfg.lan_ip) { [string]$prevLanCfg.lan_ip } else { "" }
+            $storedSub = if ($prevLanCfg.PSObject.Properties["lan_subnet"] -and $prevLanCfg.lan_subnet) { [string]$prevLanCfg.lan_subnet } else { "" }
+            if (($probedIp -and $storedIp -and $probedIp -ne $storedIp) -or ($probedSub -and $storedSub -and $probedSub -ne $storedSub)) {
+                $msg = "Network changed since last setup (stored: $storedIp / $storedSub, probed: $probedIp / $probedSub).`n" +
+                       "        Option 1: Keep the configured address explicitly with -LanIp `"$storedIp`" -LanSubnet `"$storedSub`".`n" +
+                       "        Option 2: Accept the newly probed address and regenerate config/firewall with -RefreshFromProbe."
+                return @{ Drifted = $true; Message = $msg }
+            }
+        }
+    } catch {}
+    return @{ Drifted = $false; Message = "" }
+}
+
+$script:CommonScriptsDir = $PSScriptRoot
+foreach ($subMod in @("Firewall.psm1", "Backup.psm1", "Upgrade.psm1")) {
+    . ([scriptblock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot $subMod) -Raw -Encoding UTF8)))
+}
+
+Export-ModuleMember -Function Resolve-AiStackRoot, Resolve-AiStackPaths, Read-DotEnvFile, Assert-RequiredSecrets, Invoke-WithScopedEnv, Get-AiStackModules, Get-ComposeProfilesFromModules, Get-ComposeFileArgs, Get-ExpectedStackContainers, Test-LanNetworkDrift, Test-AdminExists, Resolve-EffectiveComposePlan, Get-MemoryBudget, Write-Utf8NoBomLf, Get-InstallState, Set-InstallState, Split-CsvParam, Update-SessionPath, Get-Ipv4Cidr, Test-IsOneDrivePath, Get-BlockedModuleNames, Get-StoredBackendBind, Set-ComfyListenFlag, Test-BackendFirewallRules, Test-DockerLoopbackReachable, Get-BackendBindAddress, Set-OllamaHostConfig, Start-OllamaHost, Get-DesktopPath, Stop-ComfyUiProcess, Get-FirewallExePatterns, Invoke-FirewallRuleSync, Find-LocalPythonExe, Backup-StackState, Write-ManagedConfigFile, Get-BuildContextHash, Sync-LocalDockerImages, Get-RepoStackVersion, Sync-PinnedGitRepo, Update-PinnedLlamaServer

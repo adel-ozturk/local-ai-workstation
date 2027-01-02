@@ -33,7 +33,7 @@ which enforces probing, user approval, resumable state, and strict verification.
 2. Never install packages, edit `.wslconfig`, download weights, or trigger UAC before the user confirms the Phase 2 plan card.
 3. Never overwrite an existing `OLLAMA_MODELS` directory or non-empty `%USERPROFILE%\.ollama\models` containing user models unless the user explicitly asks to move it.
 4. Always back up and merge `C:\Users\<USER>\.wslconfig` via `scripts/Init-StackConfig.ps1` instead of replacing it.
-5. Run `scripts\harden_firewall.ps1` in Phase 6 (one UAC prompt for firewall), and trust `caddy-root-ca.crt` in `Cert:\CurrentUser\Root` in Phase 7 (no second UAC prompt).
+5. Run `scripts\harden_firewall.ps1` BEFORE configuring Ollama or downloading assets (one UAC prompt for firewall); with `lan-https`, LAN access stays off until the first admin account exists, and `-Phase verify` exports `caddy-root-ca.crt` and pauses at `awaiting_ca_trust` until the user manually trusts the CA in `Cert:\CurrentUser\Root`.
 6. Save progress in `<AI_ROOT>\install-state.json` before any reboot or manual GUI step so a new chat can resume cleanly.
 
 ## Mode Routing
@@ -106,14 +106,14 @@ Wait for explicit user approval before proceeding to Phase 3.
 
 ### Phases 3–7 Fast Path (Recommended Orchestrator)
 
-After the user approves the Phase 2 plan card, you can run Phases 3–7 in one resumable command (it enforces `-Approved`, checkpoints reboots/Docker ToS in `install-state.json`, runs disk preflight, triggers one elevated firewall prompt, and runs `-BootstrapOnline`):
+After the user approves the Phase 2 plan card, run Phases 3–7 in one resumable command (note: `-Approved` is a workflow convention, not a security control; `-Phase apply` runs in 7 steps: Probe -> Prereqs -> Config -> Firewall -> Bind Address & Ollama -> Verified Asset Downloads -> First-Boot Bootstrap, keeping LAN/Caddy off until an admin exists):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 `
   -Phase apply -RootDir "<AI_ROOT>" -Modules <comma-list> -ChatModels <comma-list> -Approved
 ```
 
-Once the user trusts `caddy-root-ca.crt` (if `lan-https`) and creates their Open WebUI Admin account, finish with:
+Once the user creates their Open WebUI Admin account at `http://localhost:<port>`, run `-Phase verify`. If `lan-https` is enabled and Caddy's Root CA is not yet trusted, `-Phase verify` starts Caddy, exports `caddy-root-ca.crt`, checkpoints `awaiting_ca_trust`, and prints the manual `Import-Certificate` command; re-run `-Phase verify` after trusting the CA to complete strict verification:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-AI-Workstation.ps1 -Phase verify -RootDir "<AI_ROOT>"
@@ -123,46 +123,34 @@ Or run the individual phase scripts below if you need fine-grained control or Da
 
 ### Phase 3: Prerequisites (Reboot-Safe)
 
-Run `scripts\Install-Prereqs.ps1 -RootDir "<AI_ROOT>" -ProbeJson "<AI_ROOT>\probe.json"`. It checks VT-x/Hypervisor (safely skipping if WMI is sandboxed), checks `wsl --status`, installs missing `Git`, `uv`, `Ollama`, `Docker Desktop` via `winget`, refreshes `PATH`, configures `OLLAMA_*` User env vars (preserving existing `OLLAMA_MODELS` or non-empty `%USERPROFILE%\.ollama\models`), restarts Ollama on `0.0.0.0:11434`, and checkpoints `install-state.json` if Docker Desktop needs a reboot or license acceptance.
+Run `scripts\Install-Prereqs.ps1 -RootDir "<AI_ROOT>" -ProbeJson "<AI_ROOT>\probe.json"`. It checks VT-x/Hypervisor, checks `wsl --status`, installs missing `Git`, `uv`, `Ollama`, `Docker Desktop` via `winget`, records installed Ollama/Docker versions in `install-state.json`, and checkpoints if Docker Desktop needs a reboot or license acceptance. **It does not modify `OLLAMA_HOST` or restart Ollama.**
 
-### Phase 4: Configuration and Secret Generation
+### Phase 4: Configuration, Firewall, and Backend Bind Address
 
-Run `Init-StackConfig.ps1` with `-ProbeJson "<AI_ROOT>\probe.json"` plus only the user's chosen modules, models, languages, and optional `-LanMode` / `-CreateShortcuts` (if `occupied_ports["3000"]` is non-empty in `probe.json`, also pass `-WebUiPort 3001`; all hardware/CUDA/SageAttention/thread/LAN facts flow automatically from `probe.json` into `.env` and `stack.config.json`):
+1. Run `Init-StackConfig.ps1` with `-ProbeJson "<AI_ROOT>\probe.json"` plus the user's chosen modules, models, languages, and optional `-LanMode` / `-CreateShortcuts` (all hardware/CUDA/SageAttention/thread/LAN facts and `Get-MemoryBudget` checks flow automatically).
+2. Run `scripts\harden_firewall.ps1` as Administrator BEFORE configuring Ollama or starting Docker.
+3. Choose `backend_bind` (`127.0.0.1` if Docker reaches loopback, else `0.0.0.0` only when `AI-Stack:*` block rules exist) via `Get-BackendBindAddress`, then configure and restart Ollama via `Set-OllamaHostConfig` in `Common.psm1`.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Init-StackConfig.ps1 `
-  -RootDir "<AI_ROOT>" -ProbeJson "<AI_ROOT>\probe.json" -Modules <comma-list> -ChatModels <comma-list>
-```
+### Phase 5: Disk Preflight and Verified Asset Downloads
 
-### Phase 5: Disk Preflight and Resumable Asset Downloads
-
-Run a JSON disk preflight first. **STOP if `enough_disk_space` is `false`** and ask the user to free space or trim modules/pipelines before downloading. Then execute downloads (`Install-ModuleAssets.ps1` automatically reads `cuda_version`, `pytorch_cuda_index`, `use_sage_attention`, `chat_models`, `voice_languages`, and `comfyui_pipelines` from `stack.config.json`):
+Run a JSON disk preflight first (`-DryRun -Json`), then execute downloads (`Install-ModuleAssets.ps1` verifies byte size and SHA-256 on `.part` files against `model-catalog.json` schema v3 before renaming, records verified files in `state\asset-manifest.json`, and stops on mismatched legacy files unless `-ReplaceMismatched` is passed):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Install-ModuleAssets.ps1 -RootDir "<AI_ROOT>" -DryRun -Json
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Install-ModuleAssets.ps1 -RootDir "<AI_ROOT>"
 ```
 
-All large downloads use resumable `curl.exe -C -` into `.part` files with atomic rename.
+### Phase 6: First-Boot Cache Bootstrap and Admin Creation
 
-### Phase 6: Windows Firewall (One Elevated Prompt)
-
-Run `scripts\harden_firewall.ps1` as Administrator BEFORE starting Docker so WSL2 -> host bridges (`:11434`, `:8085`, `:8188`) are allowed immediately:
-- Localhost-only (`lan-https` off): `-LocalhostOnly -WebUiPort <port>`
-- LAN HTTPS (`lan-https` on): `-LanSubnet <detected_cidr> -WebUiPort <port>` (and `-SetInterfacePrivate "<network.interface>"` if `network.network_category` is `Public` and the user approves switching it to `Private` in the same elevated call).
-
-### Phase 7: First-Boot Cache Bootstrap, Root CA Trust, and Admin Setup
-
-1. Start the stack online (`-BootstrapOnline` waits up to 180s for Open WebUI, waits for `speaches` health, pulls Whisper/Kokoro if `voice` is enabled, pre-caches `BAAI/bge-reranker-v2-m3` if `rag` is enabled, and polls/exports `caddy-root-ca.crt` if `lan-https` is enabled; exits non-zero if any step fails):
+1. Start the stack online (`-BootstrapOnline` attaches `docker-compose.bootstrap.yml` temporarily so `speaches` and `docling` can cache models; with `lan-https`, Caddy stays off and Open WebUI binds to `127.0.0.1` until an admin exists):
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Start-AI-Stack.ps1 -BootstrapOnline -NoBrowser
    ```
-2. If `lan-https` is enabled and `docker\caddy-root-ca.crt` was exported, **warn the user first** that Windows will open a modal "Security Warning" Yes/No popup (which may appear behind the terminal and pause the command until clicked), then trust it for the current Windows user (no UAC needed):
-   ```powershell
-   Import-Certificate -FilePath "<AI_ROOT>\docker\caddy-root-ca.crt" -CertStoreLocation Cert:\CurrentUser\Root
-   ```
-3. Open the UI (`http://localhost:<port>` or `https://localhost:<port>`) and pause for the user to create their first Admin account.
-4. Once the user confirms, run `docker exec open-webui python3 /app/sync_webui_config.py`, then restart in offline mode via `scripts\Start-AI-Stack.ps1 -NoBrowser`.
+2. Open `http://localhost:<port>` and pause for the user to create their first Admin account.
+
+### Phase 7: Sync, Offline Lock, and Optional LAN CA Trust
+
+Run `scripts\Setup-AI-Workstation.ps1 -Phase verify -RootDir "<AI_ROOT>"` (syncs SQLite config while preserving user edits, restarts without `docker-compose.bootstrap.yml` and with `HF_HUB_OFFLINE=1`, starts Caddy and exports `caddy-root-ca.crt` if `lan-https` is enabled, checkpoints `awaiting_ca_trust` until the user manually trusts the CA, then runs strict verification).
 
 ### Phase 8: Verification and Handoff
 

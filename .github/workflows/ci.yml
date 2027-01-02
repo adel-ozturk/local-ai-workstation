@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -9,20 +12,33 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
 
-      - name: Install lint and test dependencies
-        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+      - name: Install lint, audit, and test dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]" pip-audit
 
       - name: Lint Python
-        run: ruff check docker comfyui tests
+        run: ruff check docker comfyui tests scripts
 
       - name: Run Python unit tests
         run: pytest -v
+
+      - name: Run voice language accuracy benchmark (lingua testdata)
+        env:
+          RUN_VOICE_BENCHMARK: "1"
+        run: pytest -v -s tests/test_voice_benchmark.py
+
+      - name: Audit pinned image lock files (pip-audit)
+        run: python scripts/maintain/run_pip_audit.py
+
+      - name: Verify model catalog hashes (schema v3)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/maintain/update_catalog_hashes.py --check
 
       - name: Validate Docker Compose config (fail-fast secrets and valid render)
         run: |
@@ -39,27 +55,103 @@ jobs:
             exit 1
           fi
           WEBUI_SECRET_KEY=ci-dummy-secret JUPYTER_TOKEN=ci-dummy-token LLAMA_SERVER_API_KEY=ci-dummy-llama-key docker compose -f docker/docker-compose.yml --profile '*' config -q
+          WEBUI_SECRET_KEY=ci-dummy-secret JUPYTER_TOKEN=ci-dummy-token LLAMA_SERVER_API_KEY=ci-dummy-llama-key docker compose -f docker/docker-compose.yml -f docker/docker-compose.bootstrap.yml --profile '*' config -q
           WEBUI_SECRET_KEY=ci-dummy-secret JUPYTER_TOKEN=ci-dummy-token LLAMA_SERVER_API_KEY=ci-dummy-llama-key docker compose -f docker/docker-compose.yml -f docker/docker-compose.localhost.yml -f docker/docker-compose.lowram.yml --profile '*' config -q
           if WEBUI_SECRET_KEY=ci-dummy-secret JUPYTER_TOKEN=ci-dummy-token LLAMA_SERVER_API_KEY=ci-dummy-llama-key CONTENT_EXTRACTION_ENGINE="" RAG_EMBEDDING_ENGINE="" AUDIO_STT_ENGINE="" AUDIO_TTS_ENGINE="" RAG_RERANKING_MODEL="" docker compose -f docker/docker-compose.yml config | grep -E 'CONTENT_EXTRACTION_ENGINE: docling|RAG_EMBEDDING_ENGINE: ollama|AUDIO_STT_ENGINE: openai|AUDIO_TTS_ENGINE: openai|RAG_RERANKING_MODEL: BAAI'; then
             echo "Compose overrode intentionally empty disableable env vars with defaults"
             exit 1
           fi
 
-      - name: Check for forbidden files or private LAN references
+      - name: Check for forbidden files, private LAN, or private workspace leftovers
         run: |
           if git ls-files | grep -E '(^|/)(\.env|settings\.yml|webui\.db)$|\.(key|pem|crt|db|sqlite3?)$'; then
             echo "Forbidden file tracked in git"
             exit 1
           fi
-          if git grep -nE '192\.168\.17[789]\.|[A-Za-z0-9_-]+\.fritz\.box|D:[/\\]AI' -- ':!tests/test_repo_invariants.py' ':!.github/workflows/ci.yml'; then
-            echo "Private LAN or local drive marker found in tracked files"
+          if git grep -nE '192\.168\.17[789]\.|[A-Za-z0-9_-]+\.fritz\.box|D:[/\\]AI|Start-KI-Stack\.ps1|Stop-KI-Stack\.ps1|open-webui[/\\]docker-compose\.yml|PUBLIC_AGENTS\.md' -- ':!tests/test_repo_invariants.py' ':!.github/workflows/ci.yml'; then
+            echo "Private LAN, drive, or workspace leftover found in tracked files"
             exit 1
           fi
+          if git grep -n 'KI-Setup:' -- ':!tests/test_repo_invariants.py' ':!.github/workflows/ci.yml' ':!scripts/Common.psm1' ':!scripts/Firewall.psm1' ':!scripts/harden_firewall.ps1' ':!scripts/Uninstall-AI-Stack.ps1' ':!tests/test_scripts.ps1'; then
+            echo "Unexpected KI-Setup: leftover outside legacy firewall cleanup"
+            exit 1
+          fi
+
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Build and smoke-test local Docker images
+        run: |
+          docker build -t local/mcp-tools:ci docker/mcp-tools
+          docker build -t local/tts-router:ci docker/tts-router
+          docker build -t local/jupyter-sandbox:ci docker/jupyter
+
+          # mcp-tools must reject unknown MCP_TOOLSET at startup
+          if docker run --rm -e MCP_TOOLSET=bogus local/mcp-tools:ci; then
+            echo "mcp-tools should reject unknown MCP_TOOLSET"
+            exit 1
+          fi
+          # tts-router imports lingua and FastAPI cleanly
+          docker run --rm local/tts-router:ci python -c "import app; assert app.detect_language('Was machst du am Wochenende?') == 'de'"
+          # jupyter rejects placeholder token
+          if docker run --rm -e JUPYTER_TOKEN=REPLACE_WITH_RANDOM_HEX local/jupyter-sandbox:ci; then
+            echo "jupyter should reject placeholder token"
+            exit 1
+          fi
+          # Caddy pinned digest starts cleanly with cap_drop: ALL, read_only, no-new-privileges
+          docker run -d --name ci-caddy-smoke --cap-drop ALL --read-only --tmpfs /tmp:size=32m,noexec,nosuid --tmpfs /data:size=16m --tmpfs /config:size=16m --security-opt no-new-privileges:true caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+          sleep 3
+          if ! docker inspect -f '{{.State.Running}}' ci-caddy-smoke | grep -q true; then
+            docker logs ci-caddy-smoke
+            docker rm -f ci-caddy-smoke
+            exit 1
+          fi
+          docker rm -f ci-caddy-smoke
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - name: Run real Open WebUI + SearXNG + MCP + Jupyter integration test
+        env:
+          WEBUI_SECRET_KEY: ci-integration-secret-key-0123456789abcdef
+          JUPYTER_TOKEN: ci-integration-jupyter-token-0123456789abcdef
+          LLAMA_SERVER_API_KEY: ci-integration-llama-key-0123456789abcdef
+        run: |
+          cp docker/searxng/settings.yml.example docker/searxng/settings.yml
+          sed -i 's/REPLACE_WITH_64_HEX_CHARS/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/' docker/searxng/settings.yml
+          mkdir -p docker/data workspace
+          chmod 0777 docker/data workspace
+          python tests/ci/fake_ollama.py &
+          FAKE_PID=$!
+          trap "rc=\$?; if [ \$rc -ne 0 ]; then docker ps -a || true; docker logs open-webui --tail 80 || true; fi; kill \$FAKE_PID 2>/dev/null || true; docker compose -f docker/docker-compose.yml -f tests/ci/docker-compose.ci.yml --profile search --profile sandbox down -v" EXIT
+          docker compose -f docker/docker-compose.yml -f tests/ci/docker-compose.ci.yml --profile search --profile sandbox up -d --build
+          python tests/ci/run_integration_test.py
 
   powershell-tests:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Run PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+          $results = @('scripts', 'llama-server', 'tests/test_scripts.ps1') | ForEach-Object {
+            Invoke-ScriptAnalyzer -Path $_ -Recurse -Settings .PSScriptAnalyzerSettings.psd1
+          }
+          if ($results) {
+            $results | Format-Table -AutoSize
+            exit 1
+          }
 
       - name: Run PowerShell script tests (Windows PowerShell 5.1)
         shell: powershell

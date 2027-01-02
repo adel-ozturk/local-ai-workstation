@@ -21,12 +21,12 @@ autoMemoryReclaim=gradual
 
 ## 2. Ollama environment variables and models
 
-Set these in the Windows `User` environment scope (replace `<AI_ROOT>` with your install directory), then restart Ollama:
+Set these in the Windows `User` environment scope (replace `<AI_ROOT>` with your install directory and `<BACKEND_BIND>` with `127.0.0.1` or `0.0.0.0` per `Get-BackendBindAddress` — only use `0.0.0.0` after `harden_firewall.ps1` has been applied), then restart Ollama:
 
 ```powershell
 $Root = "<AI_ROOT>"
 $vars = @{
-  OLLAMA_HOST              = "0.0.0.0:11434"
+  OLLAMA_HOST              = "<BACKEND_BIND>:11434"
   OLLAMA_MODELS            = "$Root\ollama\models"
   OLLAMA_FLASH_ATTENTION   = "1"
   OLLAMA_KV_CACHE_TYPE     = "q8_0"
@@ -60,7 +60,7 @@ Download `llama.cpp` Windows CUDA build (`b13638`) into `llama-server\`, copy `l
 
 ## 4. Native ComfyUI + SageAttention
 
-Pinned commits and Python packages:
+Pinned commits (`ComfyUI` is `v0.49.0 + 7 commits`, commit `08915ee`) and Python packages:
 
 ```powershell
 $Root = "<AI_ROOT>"
@@ -105,7 +105,7 @@ Copy `comfyui/custom_nodes/ollama_vram_guard/__init__.py` and the 5 workflow JSO
 
 ## 5. Docker stack, secrets, and offline caches
 
-Compose uses relative volume paths (`./data`, `./filters`, `${COMFYUI_WORKFLOWS_DIR:-../comfyui/workflows}`, `${WORKSPACE_DIR:-../workspace}`), so it runs cleanly from either the repo clone (`docker/`) or the local layout (`open-webui/`). Optional overrides (`COMFYUI_WORKFLOWS_DIR`, `WORKSPACE_DIR`, `CORS_ALLOW_ORIGIN`) can be placed in `.env`.
+Compose uses relative volume paths (`./data`, `./filters`, `${COMFYUI_WORKFLOWS_DIR:-../comfyui/workflows}`, `${WORKSPACE_DIR:-../workspace}`) from `docker/`. Optional overrides (`COMFYUI_WORKFLOWS_DIR`, `WORKSPACE_DIR`, `CORS_ALLOW_ORIGIN`) can be placed in `.env`.
 
 Generate random local secrets (never commit `.env`, `Caddyfile`, `searxng/settings.yml`, or `caddy/data/`):
 
@@ -129,7 +129,7 @@ docker exec open-webui-speaches speaches-cli model download Systran/faster-whisp
 docker exec open-webui-speaches speaches-cli model download speaches-ai/Kokoro-82M-v1.0-ONNX
 ```
 
-Put the 6 Piper ONNX voices (and their `.onnx.json` files) in `docker/tts-router/models/` (or `open-webui/tts-router/models/`): `de_DE-lila_hokuspokus-high`, `de_DE-ramona-low`, `de_DE-thorsten-high`, `en_US-amy-medium`, `tr_TR-antalia-medium`, `tr_TR-fettah-medium`.
+Put the 6 Piper ONNX voices (and their `.onnx.json` files) in `docker/tts-router/models/`: `de_DE-lila_hokuspokus-high`, `de_DE-ramona-low`, `de_DE-thorsten-high`, `en_US-amy-medium`, `tr_TR-antalia-medium`, `tr_TR-fettah-medium`.
 
 Create the first admin account at `https://localhost:3000`, run `docker exec open-webui python3 /app/sync_webui_config.py` so `BAAI/bge-reranker-v2-m3` caches locally, then set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` back on. `Start-AI-Stack.ps1` waits for Open WebUI `/health` before running `sync_webui_config.py` on subsequent starts and prints any failure instead of silencing it.
 
@@ -141,7 +141,7 @@ Run `scripts/harden_firewall.ps1` once as Administrator, passing your LAN subnet
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\harden_firewall.ps1 -LanSubnet 192.168.1.0/24
 ```
 
-It disables Windows' default `Query User` rules for `ollama.exe`, Docker Desktop, `uv` Python, and `llama-server.exe`, restricts `:11434`, `:8085`, and `:8188` to loopback and WSL2 subnets only, limits `:3000` to `-LanSubnet` on the Private profile (computing the inverse IPv4 block ranges automatically), and blocks non-loopback IPv6 (`::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`) on all four ports.
+It disables Windows' default `Query User` inbound Allow rules only for `ollama.exe` and executables inside this install folder (leaving Docker Desktop and `uv` Python rules untouched), replaces `AI-Stack:*` rules atomically (creating all new rules before deleting old ones, rolling back on failure), restricts `:11434`, `:8085`, and `:8188` to loopback and WSL2 subnets only, limits `:3000` to `-LanSubnet` on the Private profile, and blocks non-loopback IPv6 (`::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`) on all four ports.
 
 To avoid certificate warnings and unlock the microphone on mobile browsers, export Caddy's root CA and install it as a trusted root certificate on PC and phone:
 
@@ -152,7 +152,7 @@ Copy-Item docker\caddy\data\caddy\pki\authorities\local\root.crt docker\caddy-ro
 ## 7. Quick sanity checks
 
 ```powershell
-# All 8 containers up on 4 networks
+# All 9 containers up on 7 networks
 docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Networks}}"
 
 # Jupyter air-gap (should fail with a network error)
@@ -170,10 +170,12 @@ wsl --list --running; nvidia-smi
 
 # Unit tests and linter (no GPU or containers required)
 pip install -e ".[dev]"
-ruff check docker comfyui tests
+ruff check docker comfyui tests scripts
 pytest -v
 pwsh -NoProfile -File tests/test_scripts.ps1
 ```
+
+> **Note on ComfyUI Python dependencies:** `ComfyUI`, `ComfyUI-GGUF`, and `ComfyUI-MMAudio` are pinned to exact git commits, but their `requirements.txt` files are resolved at install time against GPU-specific PyTorch/CUDA wheel indices rather than a repo-committed hash lock file.
 
 ## 8. Modular profiles and helper scripts
 
@@ -181,9 +183,24 @@ pwsh -NoProfile -File tests/test_scripts.ps1
 
 - `scripts\Probe-Hardware.ps1 -Json` inspects GPU VRAM, Compute Capability, CUDA driver, RAM, disk space, and LAN subnet and computes a tier recommendation (`T0`–`T5`).
 - `scripts\Get-CuratedModels.ps1 -Tier <T0..T5> -Json` filters the curated catalog (`model-catalog.json`) by VRAM, RAM, use case (general, coding, reasoning, vision, fast, embeddings), and tool-calling requirements.
-- `scripts\Install-Prereqs.ps1` checks VT-x/Hypervisor, installs missing `Git`, `uv`, `Ollama`, and `Docker Desktop` via `winget`, and configures `OLLAMA_*` User env vars while preserving existing `OLLAMA_MODELS`.
+- `scripts\Install-Prereqs.ps1` checks VT-x/Hypervisor, installs missing `Git`, `uv`, `Ollama`, and `Docker Desktop` via `winget`, and records installed Ollama/Docker versions (**does not** touch `OLLAMA_HOST`; `Set-OllamaHostConfig` configures Ollama after firewall rules are in place).
 - `scripts\Init-StackConfig.ps1` generates random secrets, `.env` (`AI_STACK_MODULES`, `COMPOSE_PROFILES`, `COMFYUI_PIPELINES`, thread counts), `Caddyfile`, `searxng/settings.yml`, `presets.ini`, `stack.config.json`, and safely merges `.wslconfig`.
 - `scripts\Install-ModuleAssets.ps1` downloads Ollama models, Piper voices, `llama-server` + `Qwen4-35B-A3B`, and ComfyUI (`ComfyUI-app` on repo clones) + weights for enabled modules only (supports `-DryRun -Json` disk preflight).
 - `scripts\Test-AI-Stack.ps1` verifies enabled containers, host UI reachability, host bridges, Jupyter air-gap, and firewall rules (pass `-Diagnose` for troubleshooting).
 - `scripts\Uninstall-AI-Stack.ps1` cleanly stops the stack and removes Desktop shortcuts (optional `-RemoveFirewallRules` and `-PurgeModels`).
 - Pass `-LocalhostOnly` to `scripts\harden_firewall.ps1` when `lan-https` is disabled (uses `docker-compose.localhost.yml` on `127.0.0.1:3000` while still blocking `:11434`, `:8085`, `:8188`, and `:3000` from the LAN).
+
+## 9. Backup and restore
+
+`Backup-StackState` saves `.env`, `stack.config.json`, `presets.ini`, `Caddyfile`, `settings.yml`, and an online SQLite backup of `docker/data/webui.db` to `<AI_ROOT>\backups\<yyyyMMdd-HHmmss>\` before upgrades and before `-Phase apply` on existing installs (keeps the newest 5 backups, restricted to the current user via `icacls`).
+
+To restore a backup:
+
+1. Stop the stack: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Stop-AI-Stack.ps1`
+2. Copy the backed-up files back to their original locations (`docker\.env`, `stack.config.json`, `llama-server\presets.ini`, `docker\Caddyfile`, `docker\searxng\settings.yml`, and `docker\data\webui.db`).
+3. Start the stack: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Start-AI-Stack.ps1 -NoBrowser`
+
+## 10. Multi-GPU note and sharing models
+
+- Only the first NVIDIA GPU reported by `nvidia-smi` is considered when probing VRAM, CUDA version, and tier recommendations.
+- In Open WebUI v0.14.0, non-admin users only see models that have a saved row and a read grant. `Init-StackConfig.ps1` writes the fit-filtered model list to `CHAT_MODELS` in `.env`, and `sync_webui_config.py` creates saved rows with a public read grant on first creation only. To hide a model from non-admins, remove its public grant in *Admin Panel -> Settings -> Models* (subsequent syncs preserve your removal). To share another model, add a read grant there.
